@@ -68,6 +68,7 @@ void initIcon() {
 }
 
 void init() {
+	AyuSettings::ensureLoaded();
 	initLang();
 	initDatabase();
 	initUiSettings();
@@ -75,6 +76,11 @@ void init() {
 	initWorker();
 	initRCManager();
 	initTranslator();
+}
+
+void finish() {
+	AyuWorker::finish();
+	AyuSettings::finish();
 }
 
 }

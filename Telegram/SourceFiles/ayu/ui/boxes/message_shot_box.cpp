@@ -234,7 +234,8 @@ void MessageShotBox::setupContent() {
 				}
 				_config.st = std::make_shared<Ui::ChatStyle>(_selectedPalette.get());
 				updatePreview();
-			});
+			},
+			lifetime());
 	}
 
 	auto selectedTheme =

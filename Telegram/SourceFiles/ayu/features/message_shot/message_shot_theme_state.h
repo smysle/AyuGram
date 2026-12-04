@@ -54,6 +54,7 @@ SavedThemeApplyResult applySavedThemePalette(
 void subscribeToCloudThemeLoad(
 	not_null<Window::SessionController*> controller,
 	std::shared_ptr<style::palette> palette,
-	Fn<void()> onApplied);
+	Fn<void()> onApplied,
+	rpl::lifetime &lifetime);
 
 }

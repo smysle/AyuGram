@@ -130,9 +130,16 @@ void AvatarCornersPreview::resolveChannel() {
 }
 
 void AvatarCornersPreview::subscribeToUpdates() {
-	if (!_peer) return;
+	if (!_peer
+		|| !_peer->hasUserpic()
+		|| !_peer->useEmptyUserpic(_userpicView)) {
+		return;
+	}
 	_peer->session().downloaderTaskFinished(
-	) | rpl::on_next([=] {
+	) | rpl::filter([=] {
+		return !_peer->hasUserpic()
+			|| !_peer->useEmptyUserpic(_userpicView);
+	}) | rpl::take(1) | rpl::on_next([=] {
 		update();
 	}, lifetime());
 }

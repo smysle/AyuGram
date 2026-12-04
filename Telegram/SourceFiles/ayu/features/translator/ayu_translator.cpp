@@ -9,6 +9,7 @@
 #include "api/api_text_entities.h"
 #include "ayu/features/translator/implementations/google.h"
 #include "ayu/features/translator/implementations/yandex.h"
+#include "base/weak_ptr.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "history/history_item.h"
@@ -102,7 +103,6 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		}
 	);
 
-	std::vector<TextWithEntities> texts;
 	std::vector<QString> cacheKeys;
 	std::vector<TextWithEntities> resultTexts;
 	std::vector<int> uncachedIndices;
@@ -114,12 +114,6 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 	if (!req.texts().v.isEmpty()) {
 		for (int i = 0; i < req.texts().v.size(); ++i) {
 			const auto text = qs(req.texts().v[i].data().vtext());
-			const auto entities = Api::EntitiesFromMTP(req.session(), req.texts().v[i].data().ventities().v);
-			const auto textWithEntities = TextWithEntities{
-				.text = text,
-				.entities = entities
-			};
-			texts.push_back(textWithEntities);
 
 			// todo: entities are not considered in cache key
 			const auto key = generateCacheKey(text, fromLang, toLang);
@@ -128,9 +122,15 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 			if (const auto cached = getFromCache(key)) {
 				resultTexts.push_back(cached->translatedText);
 			} else {
+				const auto entities = Api::EntitiesFromMTP(
+					req.session(),
+					req.texts().v[i].data().ventities().v);
 				resultTexts.push_back({});
 				uncachedIndices.push_back(i);
-				uncachedTexts.push_back(textWithEntities);
+				uncachedTexts.push_back(TextWithEntities{
+					.text = text,
+					.entities = entities,
+				});
 			}
 		}
 	} else if (!req.ids().v.isEmpty()) {
@@ -138,9 +138,6 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 			for (int i = 0; i < req.ids().v.size(); ++i) {
 				const auto msgId = req.ids().v[i].v;
 				if (const auto message = req.session()->data().message(peerData->id, msgId)) {
-					const auto textWithEntities = message->originalText();
-					texts.push_back(textWithEntities);
-
 					const auto key = generateMessageCacheKey(peerData->id, msgId, fromLang, toLang);
 					cacheKeys.push_back(key);
 
@@ -149,11 +146,10 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 					} else {
 						resultTexts.push_back({});
 						uncachedIndices.push_back(i);
-						uncachedTexts.push_back(textWithEntities);
+						uncachedTexts.push_back(message->originalText());
 					}
 				} else {
 					// todo: ??
-					texts.push_back({});
 					cacheKeys.push_back(QString());
 					resultTexts.push_back({});
 				}
@@ -161,13 +157,14 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		}
 	}
 
-	if (texts.empty() || toLang.isEmpty()) {
+	if (resultTexts.empty() || toLang.isEmpty()) {
 		triggerFail(id);
 		return id;
 	}
 
 	if (uncachedTexts.empty()) {
 		auto vec = QVector<MTPTextWithEntities>();
+		vec.reserve(resultTexts.size());
 		for (const auto &translatedText : resultTexts) {
 			vec.push_back(MTP_textWithEntities(
 				MTP_string(translatedText.text),
@@ -178,10 +175,20 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		return id;
 	}
 
+	const auto hasSession = (req.session() != nullptr);
+	const auto weakSession = hasSession
+		? base::make_weak(req.session())
+		: base::weak_ptr<Main::Session>();
+
 	CallbackSuccess onSuccess = [this, id, resultTexts = std::move(resultTexts), cacheKeys = std::move(cacheKeys),
-			uncachedIndices = std::move(uncachedIndices), texts = std::move(texts),
-			fromLang, toLang, session = req.session()](const std::vector<TextWithEntities> &translated) mutable
+			uncachedIndices = std::move(uncachedIndices), hasSession, weakSession](
+			const std::vector<TextWithEntities> &translated) mutable
 	{
+		const auto session = weakSession.get();
+		if (hasSession && !session) {
+			_pending.erase(id);
+			return;
+		}
 		for (size_t i = 0; i < translated.size() && i < uncachedIndices.size(); ++i) {
 			const auto index = uncachedIndices[i];
 			resultTexts[index] = translated[i];
@@ -191,16 +198,14 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 				insertToCache(
 					key,
 					CacheEntry{
-						.originalText = texts[index],
 						.translatedText = translated[i],
-						.fromLang = fromLang,
-						.toLang = toLang
 					}
 				);
 			}
 		}
 
 		auto vec = QVector<MTPTextWithEntities>();
+		vec.reserve(resultTexts.size());
 		for (const auto &translatedText : resultTexts) {
 			vec.push_back(MTP_textWithEntities(
 				MTP_string(translatedText.text),
@@ -210,8 +215,12 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		triggerDone(id, result);
 	};
 
-	CallbackFail onFail = [this, id]
+	CallbackFail onFail = [this, id, hasSession, weakSession]
 	{
+		if (hasSession && !weakSession) {
+			_pending.erase(id);
+			return;
+		}
 		triggerFail(id);
 	};
 
@@ -293,9 +302,11 @@ QString TranslateManager::generateMessageCacheKey(PeerId peerId,
 }
 
 void TranslateManager::insertToCache(const QString &key, const CacheEntry &entry) {
-	if (const auto it = _cacheMap.find(key); it != _cacheMap.end()) {
-		_cacheList.erase(it->second);
-		_cacheMap.erase(it);
+	const auto it = _cacheMap.find(key);
+	if (it != _cacheMap.end()) {
+		it->second->second = entry;
+		_cacheList.splice(_cacheList.begin(), _cacheList, it->second);
+		return;
 	}
 
 	_cacheList.emplace_front(key, entry);
@@ -312,12 +323,8 @@ std::optional<TranslateManager::CacheEntry> TranslateManager::getFromCache(const
 		return std::nullopt;
 	}
 
-	auto entry = it->second->second;
-	_cacheList.erase(it->second);
-	_cacheList.emplace_front(key, entry);
-	_cacheMap[key] = _cacheList.begin();
-
-	return entry;
+	_cacheList.splice(_cacheList.begin(), _cacheList, it->second);
+	return it->second->second;
 }
 
 void TranslateManager::removeLeastRecentlyUsed() {

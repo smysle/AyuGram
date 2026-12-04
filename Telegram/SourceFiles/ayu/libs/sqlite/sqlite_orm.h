@@ -13747,10 +13747,16 @@ namespace sqlite_orm {
             connection_holder(std::string filename_) : filename(std::move(filename_)) {}
 
             void retain() {
-                if (1 == ++this->_retain_count) {
+                if (1 == ++this->_retain_count && !this->db) {
                     auto rc = sqlite3_open(this->filename.c_str(), &this->db);
                     if (rc != SQLITE_OK) {
-                        throw_translated_sqlite_error(db);
+                        auto err = this->db ? sqlite_to_system_error(this->db) : sqlite_to_system_error(rc);
+                        if (this->db) {
+                            sqlite3_close(this->db);
+                            this->db = nullptr;
+                        }
+                        --this->_retain_count;
+                        throw err;
                     }
                 }
             }
@@ -13759,8 +13765,10 @@ namespace sqlite_orm {
                 if (0 == --this->_retain_count) {
                     auto rc = sqlite3_close(this->db);
                     if (rc != SQLITE_OK) {
-                        throw_translated_sqlite_error(db);
+                        ++this->_retain_count;
+                        throw_translated_sqlite_error(this->db);
                     }
+                    this->db = nullptr;
                 }
             }
 
@@ -17763,11 +17771,22 @@ namespace sqlite_orm {
              *  before accessing your storage - it may fix data races.
              */
             void open_forever() {
-                this->isOpenedForever = true;
-                this->connection->retain();
-                if (1 == this->connection->retain_count()) {
-                    this->on_open_internal(this->connection->get());
+                if (this->isOpenedForever) {
+                    return;
                 }
+                this->connection->retain();
+                try {
+                    if (1 == this->connection->retain_count()) {
+                        this->on_open_internal(this->connection->get());
+                    }
+                } catch (...) {
+                    try {
+                        this->connection->release();
+                    } catch (...) {
+                    }
+                    throw;
+                }
+                this->isOpenedForever = true;
             }
 
             /**
@@ -18051,12 +18070,24 @@ namespace sqlite_orm {
             }
 
             void rollback() {
-                sqlite3* db = this->connection->get();
-                perform_void_exec(db, "ROLLBACK");
-                this->connection->release();
-                if (this->connection->retain_count() < 0) {
+                if (this->connection->retain_count() <= 0) {
                     throw std::system_error{orm_error_code::no_active_transaction};
                 }
+                sqlite3* db = this->connection->get();
+                if (sqlite3_get_autocommit(db)) {
+                    this->connection->release();
+                    return;
+                }
+                try {
+                    perform_void_exec(db, "ROLLBACK");
+                } catch (...) {
+                    try {
+                        this->connection->release();
+                    } catch (...) {
+                    }
+                    throw;
+                }
+                this->connection->release();
             }
 
             void backup_to(const std::string& filename) {
@@ -18108,7 +18139,7 @@ namespace sqlite_orm {
              * Returns always `true` for in memory databases.
              */
             bool is_opened() const {
-                return this->connection->retain_count() > 0;
+                return (this->connection->retain_count() > 0) || (this->connection->get() != nullptr);
             }
 
             /*
@@ -18168,11 +18199,19 @@ namespace sqlite_orm {
 
             void begin_transaction_internal(const std::string& query) {
                 this->connection->retain();
-                if (1 == this->connection->retain_count()) {
-                    this->on_open_internal(this->connection->get());
+                try {
+                    if (1 == this->connection->retain_count()) {
+                        this->on_open_internal(this->connection->get());
+                    }
+                    sqlite3* db = this->connection->get();
+                    perform_void_exec(db, query);
+                } catch (...) {
+                    try {
+                        this->connection->release();
+                    } catch (...) {
+                    }
+                    throw;
                 }
-                sqlite3* db = this->connection->get();
-                perform_void_exec(db, query);
             }
 
             connection_ref get_connection() {

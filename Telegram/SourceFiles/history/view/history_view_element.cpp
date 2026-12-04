@@ -3340,9 +3340,14 @@ Element *Element::previousInBlocks() const {
 
 Element *Element::previousDisplayedInBlocks() const {
 	auto result = previousInBlocks();
-	while (result && ((result->data()->isEmpty() || result->isHidden()) && !isMessageHidden(data()))) {
-		result = result->previousInBlocks();
+	if (!result
+		|| (!result->data()->isEmpty() && !result->isHidden())
+		|| isMessageHidden(data())) {
+		return result == this ? nullptr : result;
 	}
+	do {
+		result = result->previousInBlocks();
+	} while (result && (result->data()->isEmpty() || result->isHidden()));
 	return result == this ? nullptr : result;
 }
 
@@ -3361,9 +3366,14 @@ Element *Element::nextInBlocks() const {
 
 Element *Element::nextDisplayedInBlocks() const {
 	auto result = nextInBlocks();
-	while (result && ((result->data()->isEmpty() || result->isHidden()) && !isMessageHidden(data()))) {
-		result = result->nextInBlocks();
+	if (!result
+		|| (!result->data()->isEmpty() && !result->isHidden())
+		|| isMessageHidden(data())) {
+		return result == this ? nullptr : result;
 	}
+	do {
+		result = result->nextInBlocks();
+	} while (result && (result->data()->isEmpty() || result->isHidden()));
 	return result == this ? nullptr : result;
 }
 

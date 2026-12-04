@@ -6,8 +6,9 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
-#include "ui/rp_widget.h"
+#include "base/timer.h"
 #include "ui/effects/animations.h"
+#include "ui/rp_widget.h"
 
 class ImageView : public Ui::RpWidget
 {
@@ -21,15 +22,17 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 
-	void computeDiffImages(const QImage &prev, const QImage &curr);
-
 private:
+	void applyImage(QImage nextImage);
+
 	QImage image;
 	QImage prevImage;
-	QImage baseImage;
-	QImage prevDiffImage;
-	QImage newDiffImage;
+	QImage _pendingImage;
+	QImage _prevBlend;
+	QImage _currBlend;
+	QImage _blendFrame;
 
+	base::Timer _pendingSetTimer;
 	Ui::Animations::Simple animation;
 
 };

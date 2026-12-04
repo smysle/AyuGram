@@ -32,4 +32,6 @@ private:
 	rpl::event_stream<QString> _themeNames;
 
 	style::palette _selectedPalette;
+	rpl::lifetime _themeDownloadLifetime;
+
 };

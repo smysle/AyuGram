@@ -12,6 +12,7 @@
 #include "ayu/ayu_worker.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
 #include "ayu/ui/ayu_logo.h"
+#include "base/timer.h"
 #include "core/application.h"
 #include "features/filters/filters_cache_controller.h"
 #include "features/translator/ayu_translator.h"
@@ -21,15 +22,24 @@
 #include "rpl/combine.h"
 #include "window/window_controller.h"
 
-#include <fstream>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QSaveFile>
 #include <QApplication>
 
 using json = nlohmann::json;
 
 namespace {
 
-std::string getSettingsPath() {
-	return (cWorkingDir() + u"tdata/ayu_settings.json"_q).toStdString();
+constexpr auto kSaveSettingsDelay = crl::time(500);
+
+bool settingsDirty = false;
+bool settingsLoaded = false;
+std::unique_ptr<base::Timer> saveTimer;
+
+QString getSettingsPath() {
+	return cWorkingDir() + u"tdata/ayu_settings.json"_q;
 }
 
 void repaintApp() {
@@ -68,46 +78,70 @@ GhostModeAccountSettings::GhostModeAccountSettings() {
 	}, lifetime);
 }
 
+void GhostModeAccountSettings::applyLaunchGhostOverride() {
+	if (_launchGhostOverrideApplied) {
+		return;
+	}
+	_launchGhostOverrideApplied = true;
+	_launchGhostPersisted.sendReadMessages = _sendReadMessages.current();
+	_launchGhostPersisted.sendReadStories = _sendReadStories.current();
+	_launchGhostPersisted.sendOnlinePackets = _sendOnlinePackets.current();
+	_launchGhostPersisted.sendUploadProgress = _sendUploadProgress.current();
+	_launchGhostPersisted.sendOfflinePacketAfterOnline
+		= _sendOfflinePacketAfterOnline.current();
+	_sendReadMessages = false;
+	_sendReadStories = false;
+	_sendOnlinePackets = false;
+	_sendUploadProgress = false;
+	_sendOfflinePacketAfterOnline = true;
+}
+
 void GhostModeAccountSettings::setSendReadMessages(bool val) {
 	if (_sendReadMessages.current() == val) return;
+	_launchGhostPersisted.sendReadMessages.reset();
 	_sendReadMessages = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendReadStories(bool val) {
 	if (_sendReadStories.current() == val) return;
+	_launchGhostPersisted.sendReadStories.reset();
 	_sendReadStories = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendOnlinePackets(bool val) {
 	if (_sendOnlinePackets.current() == val) return;
+	_launchGhostPersisted.sendOnlinePackets.reset();
 	_sendOnlinePackets = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendUploadProgress(bool val) {
 	if (_sendUploadProgress.current() == val) return;
+	_launchGhostPersisted.sendUploadProgress.reset();
 	_sendUploadProgress = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendOfflinePacketAfterOnline(bool val) {
 	if (_sendOfflinePacketAfterOnline.current() == val) return;
+	_launchGhostPersisted.sendOfflinePacketAfterOnline.reset();
 	_sendOfflinePacketAfterOnline = val;
-	AyuSettings::save();
+	AyuWorker::scheduleCheck();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setMarkReadAfterAction(bool val) {
 	if (_markReadAfterAction.current() == val) return;
 	_markReadAfterAction = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setUseScheduledMessages(bool val) {
 	if (_useScheduledMessages.current() == val) return;
 	_useScheduledMessages = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 bool GhostModeAccountSettings::shouldSendWithoutSound() const {
@@ -126,22 +160,42 @@ void GhostModeAccountSettings::setSendWithoutSound(
 		SendWithoutSoundOption val) {
 	if (_sendWithoutSound.current() == val) return;
 	_sendWithoutSound = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSuggestGhostModeBeforeViewingStory(bool val) {
 	if (_suggestGhostModeBeforeViewingStory.current() == val) return;
 	_suggestGhostModeBeforeViewingStory = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setGhostModeEnabled(bool val) {
-	if (!_sendReadMessagesLocked.current()) _sendReadMessages = !val;
-	if (!_sendReadStoriesLocked.current()) _sendReadStories = !val;
-	if (!_sendOnlinePacketsLocked.current()) _sendOnlinePackets = !val;
-	if (!_sendUploadProgressLocked.current()) _sendUploadProgress = !val;
-	if (!_sendOfflinePacketAfterOnlineLocked.current()) _sendOfflinePacketAfterOnline = val;
-	AyuSettings::save();
+	auto offlineChanged = false;
+	if (!_sendReadMessagesLocked.current()) {
+		_launchGhostPersisted.sendReadMessages.reset();
+		_sendReadMessages = !val;
+	}
+	if (!_sendReadStoriesLocked.current()) {
+		_launchGhostPersisted.sendReadStories.reset();
+		_sendReadStories = !val;
+	}
+	if (!_sendOnlinePacketsLocked.current()) {
+		_launchGhostPersisted.sendOnlinePackets.reset();
+		_sendOnlinePackets = !val;
+	}
+	if (!_sendUploadProgressLocked.current()) {
+		_launchGhostPersisted.sendUploadProgress.reset();
+		_sendUploadProgress = !val;
+	}
+	if (!_sendOfflinePacketAfterOnlineLocked.current()) {
+		_launchGhostPersisted.sendOfflinePacketAfterOnline.reset();
+		offlineChanged = (_sendOfflinePacketAfterOnline.current() != val);
+		_sendOfflinePacketAfterOnline = val;
+	}
+	if (offlineChanged) {
+		AyuWorker::scheduleCheck();
+	}
+	AyuSettings::saveDelayed();
 
 	if (val) {
 		if (const auto window = Core::App().activeWindow()) {
@@ -155,40 +209,40 @@ void GhostModeAccountSettings::setGhostModeEnabled(bool val) {
 void GhostModeAccountSettings::setSendReadMessagesLocked(bool val) {
 	if (_sendReadMessagesLocked.current() == val) return;
 	_sendReadMessagesLocked = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendReadStoriesLocked(bool val) {
 	if (_sendReadStoriesLocked.current() == val) return;
 	_sendReadStoriesLocked = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendOnlinePacketsLocked(bool val) {
 	if (_sendOnlinePacketsLocked.current() == val) return;
 	_sendOnlinePacketsLocked = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendUploadProgressLocked(bool val) {
 	if (_sendUploadProgressLocked.current() == val) return;
 	_sendUploadProgressLocked = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void GhostModeAccountSettings::setSendOfflinePacketAfterOnlineLocked(bool val) {
 	if (_sendOfflinePacketAfterOnlineLocked.current() == val) return;
 	_sendOfflinePacketAfterOnlineLocked = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void to_json(nlohmann::json &j, const GhostModeAccountSettings &s) {
 	j = nlohmann::json{
-		{"sendReadMessages", s._sendReadMessages.current()},
-		{"sendReadStories", s._sendReadStories.current()},
-		{"sendOnlinePackets", s._sendOnlinePackets.current()},
-		{"sendUploadProgress", s._sendUploadProgress.current()},
-		{"sendOfflinePacketAfterOnline", s._sendOfflinePacketAfterOnline.current()},
+		{"sendReadMessages", s._launchGhostPersisted.sendReadMessages.value_or(s._sendReadMessages.current())},
+		{"sendReadStories", s._launchGhostPersisted.sendReadStories.value_or(s._sendReadStories.current())},
+		{"sendOnlinePackets", s._launchGhostPersisted.sendOnlinePackets.value_or(s._sendOnlinePackets.current())},
+		{"sendUploadProgress", s._launchGhostPersisted.sendUploadProgress.value_or(s._sendUploadProgress.current())},
+		{"sendOfflinePacketAfterOnline", s._launchGhostPersisted.sendOfflinePacketAfterOnline.value_or(s._sendOfflinePacketAfterOnline.current())},
 		{"markReadAfterAction", s._markReadAfterAction.current()},
 		{"useScheduledMessages", s._useScheduledMessages.current()},
 		{"sendWithoutSound", s._sendWithoutSound.current()},
@@ -228,37 +282,37 @@ void from_json(const nlohmann::json &j, GhostModeAccountSettings &s) {
 void MessageShotSettings::setShowBackground(bool val) {
 	if (_showBackground.current() == val) return;
 	_showBackground = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::setShowDate(bool val) {
 	if (_showDate.current() == val) return;
 	_showDate = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::setShowReactions(bool val) {
 	if (_showReactions.current() == val) return;
 	_showReactions = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::setShowHeaderDecorations(bool val) {
 	if (_showHeaderDecorations.current() == val) return;
 	_showHeaderDecorations = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::setShowColorfulReplies(bool val) {
 	if (_showColorfulReplies.current() == val) return;
 	_showColorfulReplies = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::setRevealSpoilers(bool val) {
 	if (_revealSpoilers.current() == val) return;
 	_revealSpoilers = val;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 bool MessageShotSettings::isCloudThemeEmpty() const {
@@ -285,7 +339,7 @@ void MessageShotSettings::setEmbeddedTheme(int type, uint32 accentColor) {
 	_embeddedThemeType = type;
 	_embeddedThemeAccentColor = accentColor;
 	clearCloudThemeData();
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::setCloudTheme(uint64 accountId, uint64 id, uint64 accessHash, uint64 documentId, const QString &title) {
@@ -305,7 +359,7 @@ void MessageShotSettings::setCloudTheme(uint64 accountId, uint64 id, uint64 acce
 	_cloudThemeAccessHash = accessHash;
 	_cloudThemeDocumentId = documentId;
 	_cloudThemeTitle = title;
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void MessageShotSettings::clearTheme() {
@@ -317,7 +371,7 @@ void MessageShotSettings::clearTheme() {
 	_embeddedThemeType = -1;
 	_embeddedThemeAccentColor = uint32(0);
 	clearCloudThemeData();
-	AyuSettings::save();
+	AyuSettings::saveDelayed();
 }
 
 void to_json(nlohmann::json &j, const MessageShotSettings &s) {
@@ -365,70 +419,121 @@ AyuSettings &AyuSettings::getInstance() {
 }
 
 void AyuSettings::load() {
-	std::ifstream file(getSettingsPath());
-	if (!file.good()) {
-		return;
-	}
-
+	settingsLoaded = true;
 	auto &settings = getInstance();
+	auto migrated = false;
+	auto parsedOk = false;
 
-	try {
-		json p;
-		file >> p;
-		file.close();
-
-		if (!p.contains("ghostModeSettings")) {
-			p["ghostModeSettings"] = nlohmann::json::object({
-				{"0", {
-					{"sendReadMessages", p.value("sendReadMessages", true)},
-					{"sendReadStories", p.value("sendReadStories", true)},
-					{"sendOnlinePackets", p.value("sendOnlinePackets", true)},
-					{"sendUploadProgress", p.value("sendUploadProgress", true)},
-					{"sendOfflinePacketAfterOnline", p.value("sendOfflinePacketAfterOnline", false)},
-					{"markReadAfterAction", p.value("markReadAfterAction", true)},
-					{"useScheduledMessages", p.value("useScheduledMessages", false)},
-					{"sendWithoutSound", p.value("sendWithoutSound", false)}
-				}}
-			});
-			p["useGlobalGhostMode"] = true;
-
-			LOG(("AyuGramSettings: migrated ghost mode settings to per-account format"));
-		}
-
+	QFile file(getSettingsPath());
+	if (file.open(QIODevice::ReadOnly)) {
 		try {
-			from_json(p, settings);
+			const auto raw = file.readAll();
+			file.close();
+			auto p = json::parse(raw.begin(), raw.end());
+
+			if (!p.contains("ghostModeSettings")) {
+				p["ghostModeSettings"] = nlohmann::json::object({
+					{"0", {
+						{"sendReadMessages", p.value("sendReadMessages", true)},
+						{"sendReadStories", p.value("sendReadStories", true)},
+						{"sendOnlinePackets", p.value("sendOnlinePackets", true)},
+						{"sendUploadProgress", p.value("sendUploadProgress", true)},
+						{"sendOfflinePacketAfterOnline", p.value("sendOfflinePacketAfterOnline", false)},
+						{"markReadAfterAction", p.value("markReadAfterAction", true)},
+						{"useScheduledMessages", p.value("useScheduledMessages", false)},
+						{"sendWithoutSound", p.value("sendWithoutSound", false)}
+					}}
+				});
+				p["useGlobalGhostMode"] = true;
+				migrated = true;
+
+				LOG(("AyuGramSettings: migrated ghost mode settings to per-account format"));
+			}
+
+			try {
+				AyuSettings parsed;
+				from_json(p, parsed);
+				settings = std::move(parsed);
+				parsedOk = true;
+			} catch (...) {
+				LOG(("AyuGramSettings: failed to parse settings file"));
+			}
 		} catch (...) {
-			LOG(("AyuGramSettings: failed to parse settings file"));
+			LOG(("AyuGramSettings: failed to read settings file (not json-like)"));
 		}
-	} catch (...) {
-		LOG(("AyuGramSettings: failed to read settings file (not json-like)"));
 	}
 
-	if (cGhost()) {
-		auto &ghost = AyuSettings::ghost();
-		ghost._sendReadMessages = false;
-		ghost._sendReadStories = false;
-		ghost._sendOnlinePackets = false;
-		ghost._sendUploadProgress = false;
-		ghost._sendOfflinePacketAfterOnline = true;
+	if (parsedOk) {
+		settings.validate();
+		if (migrated) {
+			saveDelayed();
+		}
 	}
+}
 
-	settings.validate();
+void AyuSettings::ensureLoaded() {
+	if (!settingsLoaded) {
+		load();
+	}
 }
 
 void AyuSettings::save() {
-	auto &settings = getInstance();
-	json p = settings;
+	if (saveTimer) {
+		saveTimer->cancel();
+	}
 
-	std::ofstream file;
-	file.open(getSettingsPath());
-	file << p.dump(4);
-	file.close();
+	auto &settings = getInstance();
+	const auto data = json(settings).dump(4);
+
+	const auto path = getSettingsPath();
+	QDir().mkpath(QFileInfo(path).absolutePath());
+
+	QSaveFile file(path);
+	if (file.open(QIODevice::WriteOnly)) {
+		const auto written = file.write(data.data(), qint64(data.size()));
+		if (written == qint64(data.size()) && file.commit()) {
+			settingsDirty = false;
+			return;
+		}
+	}
+
+	settingsDirty = true;
+	LOG(("AyuGramSettings: failed to save settings file"));
+}
+
+void AyuSettings::saveDelayed() {
+	settingsDirty = true;
+	if (Core::Quitting() || !QCoreApplication::instance()) {
+		save();
+		return;
+	}
+	if (!saveTimer) {
+		saveTimer = std::make_unique<base::Timer>([] {
+			saveIfDirty();
+		});
+	}
+	saveTimer->callOnce(kSaveSettingsDelay);
+}
+
+void AyuSettings::saveIfDirty() {
+	if (saveTimer) {
+		saveTimer->cancel();
+	}
+	if (settingsDirty) {
+		save();
+	}
+}
+
+void AyuSettings::finish() {
+	saveIfDirty();
+	saveTimer.reset();
+	settingsLoaded = false;
 }
 
 void AyuSettings::reset() {
 	getInstance() = AyuSettings();
 	save();
+	AyuWorker::scheduleCheck();
 }
 
 GhostModeAccountSettings &AyuSettings::ghost(not_null<Main::Session*> session) {
@@ -443,6 +548,9 @@ GhostModeAccountSettings &AyuSettings::ghost(uint64 userId) {
 	if (it == settings._ghostAccounts.end()) {
 		auto account = std::make_unique<GhostModeAccountSettings>();
 		it = settings._ghostAccounts.emplace(overriddenId, std::move(account)).first;
+	}
+	if (cGhost()) {
+		it->second->applyLaunchGhostOverride();
 	}
 
 	return *it->second;
@@ -460,22 +568,23 @@ GhostModeAccountSettings &AyuSettings::ghost() {
 void AyuSettings::setUseGlobalGhostMode(bool val) {
 	if (_useGlobalGhostMode.current() == val) return;
 	_useGlobalGhostMode = val;
-	save();
+	AyuWorker::scheduleCheck();
+	saveDelayed();
 }
 
 void AyuSettings::addShadowBan(int64 id) {
 	if (_shadowBanIds.insert(id).second) {
-		FiltersCacheController::rebuildCache();
+		FiltersCacheController::invalidateBlockedMessages();
 		FiltersCacheController::fireUpdate();
-		save();
+		saveDelayed();
 	}
 }
 
 void AyuSettings::removeShadowBan(int64 id) {
 	if (_shadowBanIds.erase(id) > 0) {
-		FiltersCacheController::rebuildCache();
+		FiltersCacheController::invalidateBlockedMessages();
 		FiltersCacheController::fireUpdate();
-		save();
+		saveDelayed();
 	}
 }
 
@@ -528,98 +637,98 @@ void AyuSettings::validate() {
 	}
 
 	if (modified) {
-		save();
+		saveDelayed();
 	}
 }
 
 void AyuSettings::setSaveDeletedMessages(bool val) {
 	if (_saveDeletedMessages.current() == val) return;
 	_saveDeletedMessages = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setSaveMessagesHistory(bool val) {
 	if (_saveMessagesHistory.current() == val) return;
 	_saveMessagesHistory = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setSaveForBots(bool val) {
 	if (_saveForBots.current() == val) return;
 	_saveForBots = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setFiltersEnabled(bool val) {
 	if (_filtersEnabled.current() == val) return;
 	_filtersEnabled = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setFiltersEnabledInChats(bool val) {
 	if (_filtersEnabledInChats.current() == val) return;
 	_filtersEnabledInChats = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHideFromBlocked(bool val) {
 	if (_hideFromBlocked.current() == val) return;
 	_hideFromBlocked = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setSemiTransparentDeletedMessages(bool val) {
 	if (_semiTransparentDeletedMessages.current() == val) return;
 	_semiTransparentDeletedMessages = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDisableAds(bool val) {
 	if (_disableAds.current() == val) return;
 	_disableAds = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDisableStories(bool val) {
 	if (_disableStories.current() == val) return;
 	_disableStories = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDisableCustomBackgrounds(bool val) {
 	if (_disableCustomBackgrounds.current() == val) return;
 	_disableCustomBackgrounds = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHidePremiumStatuses(bool val) {
 	if (_hidePremiumStatuses.current() == val) return;
 	_hidePremiumStatuses = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowOnlyAddedEmojisAndStickers(bool val) {
 	if (_showOnlyAddedEmojisAndStickers.current() == val) return;
 	_showOnlyAddedEmojisAndStickers = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setCollapseSimilarChannels(bool val) {
 	if (_collapseSimilarChannels.current() == val) return;
 	_collapseSimilarChannels = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHideSimilarChannels(bool val) {
 	if (_hideSimilarChannels.current() == val) return;
 	_hideSimilarChannels = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setMessageBubbleRadius(int val) {
 	if (_messageBubbleRadius.current() == val) return;
 	_messageBubbleRadius = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setWideMultiplier(double val) {
@@ -628,31 +737,31 @@ void AyuSettings::setWideMultiplier(double val) {
 	// doesn't work because it should be set before style::StartManager()
 	// AyuUiSettings::setWideMultiplier(val);
 	// repaintApp();
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setSpoofWebviewAsAndroid(bool val) {
 	if (_spoofWebviewAsAndroid.current() == val) return;
 	_spoofWebviewAsAndroid = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDisableOpenLinkWarning(bool val) {
 	if (_disableOpenLinkWarning.current() == val) return;
 	_disableOpenLinkWarning = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setIncreaseWebviewHeight(bool val) {
 	if (_increaseWebviewHeight.current() == val) return;
 	_increaseWebviewHeight = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setIncreaseWebviewWidth(bool val) {
 	if (_increaseWebviewWidth.current() == val) return;
 	_increaseWebviewWidth = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setMaterialSwitches(bool val) {
@@ -660,265 +769,265 @@ void AyuSettings::setMaterialSwitches(bool val) {
 	_materialSwitches = val;
 	AyuUiSettings::setMaterialSwitches(val);
 	repaintApp();
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setRemoveMessageTail(bool val) {
 	if (_removeMessageTail.current() == val) return;
 	_removeMessageTail = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDisableNotificationsDelay(bool val) {
 	if (_disableNotificationsDelay.current() == val) return;
 	_disableNotificationsDelay = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setLocalPremium(bool val) {
 	if (_localPremium.current() == val) return;
 	_localPremium = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowChannelReactions(bool val) {
 	if (_showChannelReactions.current() == val) return;
 	_showChannelReactions = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowGroupReactions(bool val) {
 	if (_showGroupReactions.current() == val) return;
 	_showGroupReactions = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowPrivateChatReactions(bool val) {
 	if (_showPrivateChatReactions.current() == val) return;
 	_showPrivateChatReactions = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setAppIcon(const QString &val) {
 	if (_appIcon.current() == val) return;
 	_appIcon = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setSimpleQuotesAndReplies(bool val) {
 	if (_simpleQuotesAndReplies.current() == val) return;
 	_simpleQuotesAndReplies = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHideFastShare(bool val) {
 	if (_hideFastShare.current() == val) return;
 	_hideFastShare = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setReplaceBottomInfoWithIcons(bool val) {
 	if (_replaceBottomInfoWithIcons.current() == val) return;
 	_replaceBottomInfoWithIcons = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDeletedMark(const QString &val) {
 	if (_deletedMark.current() == val) return;
 	_deletedMark = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setEditedMark(const QString &val) {
 	if (_editedMark.current() == val) return;
 	_editedMark = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setUnlimitedRecentStickers(bool val) {
 	if (_unlimitedRecentStickers.current() == val) return;
 	_unlimitedRecentStickers = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowReactionsPanelInContextMenu(ContextMenuVisibility val) {
 	if (_showReactionsPanelInContextMenu.current() == val) return;
 	_showReactionsPanelInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowViewsPanelInContextMenu(ContextMenuVisibility val) {
 	if (_showViewsPanelInContextMenu.current() == val) return;
 	_showViewsPanelInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowHideMessageInContextMenu(ContextMenuVisibility val) {
 	if (_showHideMessageInContextMenu.current() == val) return;
 	_showHideMessageInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowUserMessagesInContextMenu(ContextMenuVisibility val) {
 	if (_showUserMessagesInContextMenu.current() == val) return;
 	_showUserMessagesInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowMessageDetailsInContextMenu(ContextMenuVisibility val) {
 	if (_showMessageDetailsInContextMenu.current() == val) return;
 	_showMessageDetailsInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowRepeatMessageInContextMenu(ContextMenuVisibility val) {
 	if (_showRepeatMessageInContextMenu.current() == val) return;
 	_showRepeatMessageInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowAddFilterInContextMenu(ContextMenuVisibility val) {
 	if (_showAddFilterInContextMenu.current() == val) return;
 	_showAddFilterInContextMenu = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowAttachButtonInMessageField(bool val) {
 	if (_showAttachButtonInMessageField.current() == val) return;
 	_showAttachButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowCommandsButtonInMessageField(bool val) {
 	if (_showCommandsButtonInMessageField.current() == val) return;
 	_showCommandsButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowEmojiButtonInMessageField(bool val) {
 	if (_showEmojiButtonInMessageField.current() == val) return;
 	_showEmojiButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowMicrophoneButtonInMessageField(bool val) {
 	if (_showMicrophoneButtonInMessageField.current() == val) return;
 	_showMicrophoneButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowAutoDeleteButtonInMessageField(bool val) {
 	if (_showAutoDeleteButtonInMessageField.current() == val) return;
 	_showAutoDeleteButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowGiftButtonInMessageField(bool val) {
 	if (_showGiftButtonInMessageField.current() == val) return;
 	_showGiftButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowAiEditorButtonInMessageField(bool val) {
 	if (_showAiEditorButtonInMessageField.current() == val) return;
 	_showAiEditorButtonInMessageField = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowAttachPopup(bool val) {
 	if (_showAttachPopup.current() == val) return;
 	_showAttachPopup = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowEmojiPopup(bool val) {
 	if (_showEmojiPopup.current() == val) return;
 	_showEmojiPopup = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowMyProfileInDrawer(bool val) {
 	if (_showMyProfileInDrawer.current() == val) return;
 	_showMyProfileInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowBotsInDrawer(bool val) {
 	if (_showBotsInDrawer.current() == val) return;
 	_showBotsInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowNewGroupInDrawer(bool val) {
 	if (_showNewGroupInDrawer.current() == val) return;
 	_showNewGroupInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowNewChannelInDrawer(bool val) {
 	if (_showNewChannelInDrawer.current() == val) return;
 	_showNewChannelInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowContactsInDrawer(bool val) {
 	if (_showContactsInDrawer.current() == val) return;
 	_showContactsInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowCallsInDrawer(bool val) {
 	if (_showCallsInDrawer.current() == val) return;
 	_showCallsInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowSavedMessagesInDrawer(bool val) {
 	if (_showSavedMessagesInDrawer.current() == val) return;
 	_showSavedMessagesInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowLReadToggleInDrawer(bool val) {
 	if (_showLReadToggleInDrawer.current() == val) return;
 	_showLReadToggleInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowSReadToggleInDrawer(bool val) {
 	if (_showSReadToggleInDrawer.current() == val) return;
 	_showSReadToggleInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowNightModeToggleInDrawer(bool val) {
 	if (_showNightModeToggleInDrawer.current() == val) return;
 	_showNightModeToggleInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowGhostToggleInDrawer(bool val) {
 	if (_showGhostToggleInDrawer.current() == val) return;
 	_showGhostToggleInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowStreamerToggleInDrawer(bool val) {
 	if (_showStreamerToggleInDrawer.current() == val) return;
 	_showStreamerToggleInDrawer = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowGhostToggleInTray(bool val) {
 	if (_showGhostToggleInTray.current() == val) return;
 	_showGhostToggleInTray = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowStreamerToggleInTray(bool val) {
 	if (_showStreamerToggleInTray.current() == val) return;
 	_showStreamerToggleInTray = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setMonoFont(const QString &val) {
@@ -927,13 +1036,13 @@ void AyuSettings::setMonoFont(const QString &val) {
 	// doesn't work because `static const auto family = ...`
 	// AyuUiSettings::setMonoFont(val);
 	// repaintApp();
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHideNotificationCounters(bool val) {
 	if (_hideNotificationCounters.current() == val) return;
 	_hideNotificationCounters = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHideNotificationBadge(bool val) {
@@ -942,79 +1051,79 @@ void AyuSettings::setHideNotificationBadge(bool val) {
 	Core::App().refreshApplicationIcon();
 	Core::App().tray().updateIconCounters();
 	Core::App().domain().notifyUnreadBadgeChanged();
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setHideAllChatsFolder(bool val) {
 	if (_hideAllChatsFolder.current() == val) return;
 	_hideAllChatsFolder = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setChannelBottomButton(ChannelBottomButton val) {
 	if (_channelBottomButton.current() == val) return;
 	_channelBottomButton = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setQuickAdminShortcuts(bool val) {
 	if (_quickAdminShortcuts.current() == val) return;
 	_quickAdminShortcuts = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setDisableGreetingSticker(bool val) {
 	if (_disableGreetingSticker.current() == val) return;
 	_disableGreetingSticker = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowPeerId(PeerIdDisplay val) {
 	if (_showPeerId.current() == val) return;
 	_showPeerId = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowMessageSeconds(bool val) {
 	if (_showMessageSeconds.current() == val) return;
 	_showMessageSeconds = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setShowMessageShot(bool val) {
 	if (_showMessageShot.current() == val) return;
 	_showMessageShot = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setFilterZalgo(bool val) {
 	if (_filterZalgo.current() == val) return;
 	_filterZalgo = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setStickerConfirmation(bool val) {
 	if (_stickerConfirmation.current() == val) return;
 	_stickerConfirmation = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setGifConfirmation(bool val) {
 	if (_gifConfirmation.current() == val) return;
 	_gifConfirmation = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setVoiceConfirmation(bool val) {
 	if (_voiceConfirmation.current() == val) return;
 	_voiceConfirmation = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setRoundConfirmation(bool val) {
 	if (_roundConfirmation.current() == val) return;
 	_roundConfirmation = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setTranslationProvider(TranslationProvider val) {
@@ -1027,46 +1136,46 @@ void AyuSettings::setTranslationProvider(TranslationProvider val) {
 	if (const auto manager = Ayu::Translator::TranslateManager::currentInstance()) {
 		manager->resetCache();
 	}
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setAdaptiveCoverColor(bool val) {
 	if (_adaptiveCoverColor.current() == val) return;
 	_adaptiveCoverColor = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setImproveLinkPreviews(bool val) {
 	if (_improveLinkPreviews.current() == val) return;
 	_improveLinkPreviews = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setCrashReporting(bool val) {
 	if (_crashReporting.current() == val) return;
 	_crashReporting = val;
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setAvatarCorners(int val) {
 	if (_avatarCorners.current() == val) return;
 	_avatarCorners = val;
 	AyuUiSettings::setAvatarCorners(val);
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setSingleCornerRadius(bool val) {
 	if (_singleCornerRadius.current() == val) return;
 	_singleCornerRadius = val;
 	repaintApp();
-	save();
+	saveDelayed();
 }
 
 void AyuSettings::setStreamerMode(bool val) {
 	if (_streamerMode.current() == val) return;
 	_streamerMode = val;
 	AyuFeatures::StreamerMode::apply(val);
-	save();
+	saveDelayed();
 }
 
 void to_json(nlohmann::json &j, const AyuSettings &s) {

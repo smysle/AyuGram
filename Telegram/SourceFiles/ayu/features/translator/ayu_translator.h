@@ -103,10 +103,7 @@ public:
 private:
     struct CacheEntry
     {
-        TextWithEntities originalText;
         TextWithEntities translatedText;
-        QString fromLang;
-        QString toLang;
     };
 
     using CacheKey = QString;

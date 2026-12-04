@@ -524,6 +524,8 @@ QImage PeerData::GenerateUserpicImage(
 		};
 		if (radius == 0) {
 			return image;
+		} else if (radius && *radius >= size / 2) {
+			return Images::Circle(std::move(image));
 		} else if (radius) {
 			return round(*radius);
 		} else if (peer->isForum()) {

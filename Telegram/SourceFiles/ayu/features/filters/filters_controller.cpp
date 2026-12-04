@@ -41,6 +41,30 @@ bool filterBlocked(const not_null<HistoryItem*> item) {
 	return false;
 }
 
+namespace {
+
+constexpr auto kRegexTimeLimitSteps = int32_t(2000);
+constexpr auto kRegexStackLimitBytes = int32_t(256 * 1024);
+
+[[nodiscard]] bool hasApplicablePatterns(
+		long long dialogId,
+		const FiltersCacheController::Cache &cache) {
+	const auto i = cache.patternsByDialogId.find(dialogId);
+	if (i != cache.patternsByDialogId.end() && !i->second.empty()) {
+		return true;
+	}
+	if (cache.sharedPatterns.empty()) {
+		return false;
+	}
+	const auto exclusions = cache.exclusionsByDialogId.find(dialogId);
+	if (exclusions == cache.exclusionsByDialogId.end()) {
+		return true;
+	}
+	return exclusions->second.size() < cache.sharedPatterns.size();
+}
+
+} // namespace
+
 std::optional<bool> isFiltered(
 		const QString &str,
 		long long dialogId,
@@ -49,7 +73,10 @@ std::optional<bool> isFiltered(
 		return std::nullopt;
 	}
 
-	const auto icuStr = icu::UnicodeString(reinterpret_cast<const UChar*>(str.constData()), str.length());
+	const auto icuStr = icu::UnicodeString(
+		false,
+		reinterpret_cast<const UChar*>(str.constData()),
+		static_cast<int32_t>(str.length()));
 
 	const auto matches = [&](const ReversiblePattern &pattern)
 	{
@@ -60,8 +87,18 @@ std::optional<bool> isFiltered(
 			LOG(("FILTER FAILED: %1").arg(u_errorName(status)));
 			return false;
 		}
+		matcher->setTimeLimit(kRegexTimeLimitSteps, status);
+		matcher->setStackLimit(kRegexStackLimitBytes, status);
+		if (U_FAILURE(status)) {
+			LOG(("FILTER LIMIT FAILED: %1").arg(u_errorName(status)));
+			return false;
+		}
 
-		const auto match = matcher->find();
+		const auto match = matcher->find(status);
+		if (U_FAILURE(status)) {
+			LOG(("FILTER MATCH ABORTED: %1").arg(u_errorName(status)));
+			return false;
+		}
 		const auto reversed = pattern.reversed;
 
 		if ((!reversed && match) || (reversed && !match)) {
@@ -70,7 +107,8 @@ std::optional<bool> isFiltered(
 		return false;
 	};
 
-	if (const auto i = cache->patternsByDialogId.find(dialogId); i != cache->patternsByDialogId.end()) {
+	const auto i = cache->patternsByDialogId.find(dialogId);
+	if (i != cache->patternsByDialogId.end()) {
 		for (const auto &pattern : i->second) {
 			if (matches(pattern)) {
 				return true;
@@ -150,12 +188,13 @@ bool isBlocked(const not_null<PeerData*> peer) {
 }
 
 bool filtered(const not_null<HistoryItem*> item) {
-	if (showingFilteredMessages.contains(item->history()->peer->id.value)) {
+	const auto &settings = AyuSettings::getInstance();
+	if (!settings.filtersEnabled()) {
 		return false;
 	}
 
-	const auto &settings = AyuSettings::getInstance();
-	if (!settings.filtersEnabled()) {
+	if (!showingFilteredMessages.empty()
+		&& showingFilteredMessages.contains(item->history()->peer->id.value)) {
 		return false;
 	}
 
@@ -172,21 +211,25 @@ bool filtered(const not_null<HistoryItem*> item) {
 
 	const auto cached = FiltersCacheController::isFiltered(item);
 	if (cached.has_value()) {
-		return cached.value();
+		return *cached;
+	}
+	const auto cache = FiltersCacheController::snapshot();
+	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
+	if (!hasApplicablePatterns(dialogId, *cache)) {
+		return false;
 	}
 	const auto group = item->history()->owner().groups().find(item);
-	const auto cache = FiltersCacheController::snapshot();
 	const auto res = isFiltered(
 		FilterUtils::extractAllText(item, group),
-		getDialogIdFromPeer(item->history()->peer),
+		dialogId,
 		cache);
 
 	// sometimes item has empty text.
 	// so we cache result only if
 	// processed item is filterable
 	if (res.has_value()) {
-		FiltersCacheController::putFiltered(item, group, res.value(), cache);
-		return res.value();
+		FiltersCacheController::putFiltered(item, group, *res, cache);
+		return *res;
 	}
 	return false;
 }

@@ -39,4 +39,7 @@ private:
 	QNetworkReply *_chkReply = nullptr;
 	bool needFallback = false;
 	QString _currentLangId;
+	QString _cachedLangId;
+	QByteArray _cachedJson;
+
 };

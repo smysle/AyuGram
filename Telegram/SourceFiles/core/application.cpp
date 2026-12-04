@@ -276,6 +276,7 @@ Application::~Application() {
 	if (_saveSettingsTimer && _saveSettingsTimer->isActive()) {
 		Local::writeSettings();
 	}
+	AyuInfra::finish();
 
 	_windowStack.clear();
 	setLastActiveWindow(nullptr);

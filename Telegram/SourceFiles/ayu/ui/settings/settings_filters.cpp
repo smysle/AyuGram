@@ -61,7 +61,7 @@ void BuildFiltersSettings(SectionBuilder &builder) {
 			return (enabled != settings->filtersEnabled());
 		}) | on_next([=](bool enabled) {
 			AyuSettings::getInstance().setFiltersEnabled(enabled);
-			FiltersCacheController::rebuildCache();
+			FiltersCacheController::invalidateFilteredMessages();
 			FiltersCacheController::fireUpdate();
 		}, enabledButton->lifetime());
 	}
@@ -79,7 +79,7 @@ void BuildFiltersSettings(SectionBuilder &builder) {
 			return (enabled != settings->filtersEnabledInChats());
 		}) | on_next([=](bool enabled) {
 			AyuSettings::getInstance().setFiltersEnabledInChats(enabled);
-			FiltersCacheController::rebuildCache();
+			FiltersCacheController::invalidateFilteredMessages();
 			FiltersCacheController::fireUpdate();
 		}, sharedButton->lifetime());
 	}
@@ -96,7 +96,7 @@ void BuildFiltersSettings(SectionBuilder &builder) {
 			return (enabled != settings->hideFromBlocked());
 		}) | on_next([=](bool enabled) {
 			AyuSettings::getInstance().setHideFromBlocked(enabled);
-			FiltersCacheController::rebuildCache();
+			FiltersCacheController::invalidateBlockedMessages();
 			FiltersCacheController::fireUpdate();
 		}, blockedButton->lifetime());
 	}

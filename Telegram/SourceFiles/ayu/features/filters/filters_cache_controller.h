@@ -28,6 +28,8 @@ void fireUpdate();
 [[nodiscard]] rpl::producer<> updates();
 
 void rebuildCache();
+void invalidateFilteredMessages();
+void invalidateBlockedMessages();
 
 struct Cache
 {

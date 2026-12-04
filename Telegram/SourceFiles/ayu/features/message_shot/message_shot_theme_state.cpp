@@ -14,6 +14,9 @@
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
 #include "main/main_session.h"
+#include "rpl/filter.h"
+#include "rpl/merge.h"
+#include "rpl/take.h"
 #include "ui/style/style_palette_colorizer.h"
 #include "window/themes/window_theme.h"
 #include "window/themes/window_theme_preview.h"
@@ -145,12 +148,18 @@ SavedThemeApplyResult tryApplyEmbeddedThemePalette(
 	return SavedThemeApplyResult::AppliedSync;
 }
 
+[[nodiscard]] bool isCurrentCloudTheme(uint64 id) {
+	const auto &shot = AyuSettings::getInstance().messageShotSettings();
+	return (shot.cloudThemeId() == id);
+}
+
 void applyCloudThemeAsync(
 		not_null<Window::SessionController*> controller,
 		not_null<Main::Session*> session,
 		const Data::CloudTheme &theme,
 		std::shared_ptr<style::palette> palette,
-		Fn<void()> onApplied) {
+		Fn<void()> onApplied,
+		rpl::lifetime &lifetime) {
 	if (!theme.documentId) {
 		return;
 	}
@@ -164,7 +173,7 @@ void applyCloudThemeAsync(
 		QString());
 
 	const auto apply = [=] {
-		if (!weak) {
+		if (!weak || !isCurrentCloudTheme(theme.id)) {
 			return;
 		}
 
@@ -191,10 +200,12 @@ void applyCloudThemeAsync(
 
 	session->downloaderTaskFinished(
 	) | rpl::filter([=] {
-		return documentView->loaded();
+		return !weak
+			|| !isCurrentCloudTheme(theme.id)
+			|| documentView->loaded();
 	}) | rpl::take(1) | rpl::on_next([=] {
 		apply();
-	}, controller->lifetime());
+	}, lifetime);
 }
 
 }
@@ -361,7 +372,8 @@ SavedThemeApplyResult applySavedThemePalette(
 void subscribeToCloudThemeLoad(
 		not_null<Window::SessionController*> controller,
 		std::shared_ptr<style::palette> palette,
-		Fn<void()> onApplied) {
+		Fn<void()> onApplied,
+		rpl::lifetime &lifetime) {
 	const auto &shot = AyuSettings::getInstance().messageShotSettings();
 	if (shot.cloudThemeId() == 0) {
 		return;
@@ -378,8 +390,15 @@ void subscribeToCloudThemeLoad(
 
 	const auto id = shot.cloudThemeId();
 	const auto weak = base::make_weak(controller);
+	const auto lifetimePtr = &lifetime;
 	const auto tryApplyFromTheme = [=](const Data::CloudTheme &theme) {
-		applyCloudThemeAsync(controller, session, theme, palette, onApplied);
+		applyCloudThemeAsync(
+			controller,
+			session,
+			theme,
+			palette,
+			onApplied,
+			*lifetimePtr);
 	};
 
 	if (const auto theme = findCloudThemeById(session, id)) {
@@ -387,22 +406,21 @@ void subscribeToCloudThemeLoad(
 		return;
 	}
 
-	const auto found = std::make_shared<bool>(false);
-	const auto tryFind = [=] {
-		if (*found || !weak) {
+	rpl::merge(
+		session->data().cloudThemes().chatThemesUpdated(),
+		session->data().cloudThemes().updated()
+	) | rpl::filter([=] {
+		return !weak
+			|| !isCurrentCloudTheme(id)
+			|| findCloudThemeById(session, id).has_value();
+	}) | rpl::take(1) | rpl::on_next([=] {
+		if (!weak || !isCurrentCloudTheme(id)) {
 			return;
 		}
-
 		if (const auto theme = findCloudThemeById(session, id)) {
-			*found = true;
 			tryApplyFromTheme(*theme);
 		}
-	};
-
-	session->data().cloudThemes().chatThemesUpdated(
-	) | rpl::on_next(tryFind, controller->lifetime());
-	session->data().cloudThemes().updated(
-	) | rpl::on_next(tryFind, controller->lifetime());
+	}, lifetime);
 }
 
 }

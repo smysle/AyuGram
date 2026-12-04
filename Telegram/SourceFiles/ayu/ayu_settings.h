@@ -13,6 +13,7 @@
 #include "rpl/variable.h"
 
 #include <map>
+#include <optional>
 #include <unordered_set>
 
 
@@ -160,6 +161,16 @@ public:
 private:
 	friend class AyuSettings;
 
+	struct LaunchGhostPersisted {
+		std::optional<bool> sendReadMessages;
+		std::optional<bool> sendReadStories;
+		std::optional<bool> sendOnlinePackets;
+		std::optional<bool> sendUploadProgress;
+		std::optional<bool> sendOfflinePacketAfterOnline;
+	};
+
+	void applyLaunchGhostOverride();
+
 	rpl::variable<bool> _sendReadMessages = true;
 	rpl::variable<bool> _sendReadStories = true;
 	rpl::variable<bool> _sendOnlinePackets = true;
@@ -176,6 +187,10 @@ private:
 	rpl::variable<bool> _sendOnlinePacketsLocked = false;
 	rpl::variable<bool> _sendUploadProgressLocked = false;
 	rpl::variable<bool> _sendOfflinePacketAfterOnlineLocked = false;
+
+	bool _launchGhostOverrideApplied = false;
+	LaunchGhostPersisted _launchGhostPersisted;
+
 };
 
 void to_json(nlohmann::json &j, const GhostModeAccountSettings &s);
@@ -247,7 +262,11 @@ public:
 	[[nodiscard]] static AyuSettings &getInstance();
 
 	static void load();
+	static void ensureLoaded();
 	static void save();
+	static void saveDelayed();
+	static void saveIfDirty();
+	static void finish();
 	static void reset();
 
 	[[nodiscard]] static GhostModeAccountSettings &ghost(not_null<Main::Session*> session);

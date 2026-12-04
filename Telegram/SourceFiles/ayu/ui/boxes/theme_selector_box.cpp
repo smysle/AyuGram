@@ -13,16 +13,19 @@
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
 #include "main/main_session.h"
+#include "rpl/filter.h"
+#include "rpl/take.h"
 #include "settings/sections/settings_chat.h"
-#include "styles/style_layers.h"
-#include "styles/style_settings.h"
-#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/vertical_list.h"
 #include "window/themes/window_theme.h"
-#include "window/themes/window_themes_cloud_list.h"
 #include "window/themes/window_theme_preview.h"
+#include "window/themes/window_themes_cloud_list.h"
+
+#include "styles/style_layers.h"
+#include "styles/style_settings.h"
 
 ThemeSelectorBox::ThemeSelectorBox(
 	QWidget *parent,
@@ -127,6 +130,11 @@ void ThemeSelectorBox::setupContent() {
 	) | rpl::on_next(
 		[=](Data::CloudTheme theme)
 		{
+			_themeDownloadLifetime.destroy();
+			if (!theme.documentId) {
+				return;
+			}
+
 			const auto document = _controller->session().data().document(theme.documentId);
 			const auto documentView = document->createMediaView();
 
@@ -158,12 +166,12 @@ void ThemeSelectorBox::setupContent() {
 					[=]
 					{
 						return documentView->loaded();
-					}) | rpl::on_next(
+					}) | rpl::take(1) | rpl::on_next(
 					[=]
 					{
 						innerCallback();
 					},
-					lifetime());
+					_themeDownloadLifetime);
 			}
 		},
 		lifetime());
@@ -171,6 +179,7 @@ void ThemeSelectorBox::setupContent() {
 	AyuFeatures::MessageShot::paletteChosen(
 	) | rpl::on_next([=](const auto &palette)
 							 {
+								 _themeDownloadLifetime.destroy();
 								 const auto type = AyuFeatures::MessageShot::getSelectedFromDefault();
 								 const auto name = (type != Window::Theme::EmbeddedType(-1))
 									 ? AyuFeatures::MessageShot::embeddedThemeDisplayName(type)

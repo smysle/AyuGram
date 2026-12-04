@@ -17,6 +17,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <unordered_set>
 
 namespace FiltersCacheController {
@@ -90,12 +91,34 @@ std::shared_ptr<const Cache> buildCache() {
 void rebuildCache() {
 	std::lock_guard rebuildLock(rebuildMutex);
 	auto next = buildCache();
+	auto oldCache = std::shared_ptr<const Cache>();
+	auto oldFiltered = std::unordered_map<long long, std::unordered_map<int64, bool>>();
+	auto oldBlocked = std::unordered_set<BareId>();
 	{
 		std::lock_guard cacheLock(cacheMutex);
 		std::lock_guard filteredLock(filteredMessagesMutex);
+		oldCache = std::move(cache);
 		cache = std::move(next);
-		filteredMessages.clear();
-		dialogsWithHiddenBlockedMessages.clear();
+		oldFiltered.swap(filteredMessages);
+		oldBlocked.swap(dialogsWithHiddenBlockedMessages);
+	}
+}
+
+void invalidateFilteredMessages() {
+	auto oldFiltered = std::unordered_map<long long, std::unordered_map<int64, bool>>();
+	auto oldBlocked = std::unordered_set<BareId>();
+	{
+		std::lock_guard filteredLock(filteredMessagesMutex);
+		oldFiltered.swap(filteredMessages);
+		oldBlocked.swap(dialogsWithHiddenBlockedMessages);
+	}
+}
+
+void invalidateBlockedMessages() {
+	auto oldBlocked = std::unordered_set<BareId>();
+	{
+		std::lock_guard filteredLock(filteredMessagesMutex);
+		oldBlocked.swap(dialogsWithHiddenBlockedMessages);
 	}
 }
 
@@ -103,15 +126,23 @@ std::unordered_map<long long, std::unordered_set<HashablePattern, PatternHasher>
 	const std::vector<RegexFilterGlobalExclusion> &exclusions,
 	const std::vector<HashablePattern> &shared) {
 	std::unordered_map<long long, std::unordered_set<HashablePattern, PatternHasher>> exclusionsByDialogId;
+	if (exclusions.empty() || shared.empty()) {
+		return exclusionsByDialogId;
+	}
+
+	std::unordered_map<std::string_view, const HashablePattern*> sharedById;
+	sharedById.reserve(shared.size());
+	for (const auto &filter : shared) {
+		sharedById.emplace(
+			std::string_view(filter.id.data(), filter.id.size()),
+			&filter);
+	}
 
 	for (const auto &exclusion : exclusions) {
-		auto &exclusionSet = exclusionsByDialogId[exclusion.dialogId];
-
-		for (const auto &filter : shared) {
-			if (filter.id == exclusion.filterId) {
-				exclusionSet.insert(filter);
-				break;
-			}
+		const auto it = sharedById.find(
+			std::string_view(exclusion.filterId.data(), exclusion.filterId.size()));
+		if (it != sharedById.end()) {
+			exclusionsByDialogId[exclusion.dialogId].insert(*it->second);
 		}
 	}
 	return exclusionsByDialogId;
