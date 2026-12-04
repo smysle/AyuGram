@@ -139,6 +139,8 @@ set(ayugram_files
         ayu/ayu_state.h
         ayu/ayu_settings.cpp
         ayu/ayu_settings.h
+        ayu/ayu_secrets.cpp
+        ayu/ayu_secrets.h
         ayu/ayu_lang.cpp
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp
@@ -218,6 +220,10 @@ set(ayugram_files
         ayu/ui/boxes/donate_info_box.h
         ayu/ui/boxes/plugin_info_box.cpp
         ayu/ui/boxes/plugin_info_box.h
+        ayu/ui/boxes/llm_settings_box.cpp
+        ayu/ui/boxes/llm_settings_box.h
+        ayu/ui/boxes/link_preview_rules_box.cpp
+        ayu/ui/boxes/link_preview_rules_box.h
         ayu/ui/components/image_view.cpp
         ayu/ui/components/image_view.h
         ayu/ui/components/icon_picker.cpp
@@ -258,12 +264,18 @@ set(ayugram_files
         ayu/features/translator/ayu_translate_provider.h
         ayu/features/translator/html_parser.cpp
         ayu/features/translator/html_parser.h
+        ayu/features/translator/implementations/deepl.cpp
+        ayu/features/translator/implementations/deepl.h
         ayu/features/translator/implementations/google.cpp
         ayu/features/translator/implementations/google.h
+        ayu/features/translator/implementations/llm.cpp
+        ayu/features/translator/implementations/llm.h
         ayu/features/translator/implementations/yandex.cpp
         ayu/features/translator/implementations/yandex.h
         ayu/features/translator/implementations/base.cpp
         ayu/features/translator/implementations/base.h
+        ayu/features/url_hygiene/url_hygiene.cpp
+        ayu/features/url_hygiene/url_hygiene.h
         ayu/features/filters/filters_controller.cpp
         ayu/features/filters/filters_controller.h
         ayu/features/filters/filters_cache_controller.cpp

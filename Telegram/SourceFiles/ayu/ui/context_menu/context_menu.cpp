@@ -9,6 +9,7 @@
 #include "apiwrap.h"
 #include "lang_auto.h"
 #include "mainwidget.h"
+#include "api/api_chat_participants.h"
 #include "api/api_sending.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
@@ -24,6 +25,11 @@
 #include "base/call_delayed.h"
 #include "base/random.h"
 #include "base/unixtime.h"
+#include "boxes/peers/edit_participant_box.h"
+#include "boxes/peers/edit_participants_box.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "core/file_utilities.h"
 #include "core/mime_type.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
@@ -35,16 +41,27 @@
 #include "history/history_item_components.h"
 #include "history/view/history_view_context_menu.h"
 #include "history/view/history_view_element.h"
+#include "history/view/history_view_schedule_box.h"
 #include "main/main_session.h"
 #include "main/session/send_as_peers.h"
+#include "menu/menu_send.h"
+#include "mtproto/mtproto_response.h"
+#include "storage/storage_account.h"
 #include "styles/style_ayu_icons.h"
+#include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
+
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <array>
 
 namespace AyuUi {
 
@@ -77,13 +94,17 @@ Fn<void()> ClearDeletedMessagesHandler(not_null<Window::SessionController*> cont
 	};
 }
 
-void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
+void DeleteMyMessagesAfterConfirm(
+		not_null<PeerData*> peer,
+		TimeId minDate) {
 	const auto session = &peer->session();
 
-	if (const auto channel = peer->asChannel()) {
-		if (channel->isMegagroup() && channel->canDeleteMessages()) {
-			session->api().deleteAllFromParticipant(channel, session->user());
-			return;
+	if (minDate == 0) {
+		if (const auto channel = peer->asChannel()) {
+			if (channel->isMegagroup() && channel->canDeleteMessages()) {
+				session->api().deleteAllFromParticipant(channel, session->user());
+				return;
+			}
 		}
 	}
 
@@ -178,7 +199,7 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 			MTP_int(0),
 			// top_msg_id
 			MTP_inputMessagesFilterEmpty(),
-			MTP_int(0),
+			MTP_int(minDate),
 			// min_date
 			MTP_int(0),
 			// max_date
@@ -197,15 +218,26 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 			.done([=](const Api::HistoryRequestResult &result)
 			{
 				auto parsed = Api::ParseHistoryResult(peer, from, Data::LoadDirection::Before, result);
-				MsgId minId;
-				int batchCount = 0;
+				auto minId = MsgId(0);
+				auto batchCount = 0;
+				auto reachedCutoff = false;
 				for (const auto &id : parsed.messageIds) {
-					if (!minId || id < minId) minId = id;
+					if (!minId || id < minId) {
+						minId = id;
+					}
+					if (minDate > 0) {
+						if (const auto item = peer->owner().message(peer->id, id)) {
+							if (item->date() < minDate) {
+								reachedCutoff = true;
+								continue;
+							}
+						}
+					}
 					collected->push_back(id);
 					++batchCount;
 				}
 				DEBUG_LOG(("Batch found %1 my messages, total %2").arg(batchCount).arg(collected->size()));
-				if (parsed.messageIds.size() == 100 && minId) {
+				if (!reachedCutoff && parsed.messageIds.size() == 100 && minId > MsgId(1)) {
 					(*requestNext)(minId - MsgId(1));
 				} else {
 					DEBUG_LOG(("Found %1 my messages in this chat (SEARCH)").arg(collected->size()));
@@ -219,24 +251,168 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 	(*requestNext)(MsgId(0));
 }
 
+void DeleteOwnMessagesCutoffBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<PeerData*> peer) {
+	enum class CutoffOption {
+		All = 0,
+		Last24h = 1,
+		Last7d = 2,
+		Last30d = 3,
+	};
+	struct CutoffChoice {
+		CutoffOption option = CutoffOption::All;
+		QString label;
+	};
+
+	box->setTitle(tr::ayu_DeleteOwnMessagesCutoffTitle());
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			tr::ayu_DeleteOwnMessagesConfirmation(),
+			st::boxLabel));
+
+	const auto group = std::make_shared<Ui::RadiobuttonGroup>(
+		int(CutoffOption::All));
+	const auto choices = std::array<CutoffChoice, 4>{{
+		{ CutoffOption::All, tr::ayu_DeleteOwnMessagesAll(tr::now) },
+		{ CutoffOption::Last24h, tr::ayu_DeleteOwnMessagesLast24h(tr::now) },
+		{ CutoffOption::Last7d, tr::ayu_DeleteOwnMessagesLast7d(tr::now) },
+		{ CutoffOption::Last30d, tr::ayu_DeleteOwnMessagesLast30d(tr::now) },
+	}};
+	for (auto i = 0; i < int(choices.size()); ++i) {
+		const auto topMargin = (i == 0) ? st::boxOptionListPadding.top() : 0;
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				int(choices[i].option),
+				choices[i].label,
+				st::defaultBoxCheckbox),
+			style::margins(
+				st::boxRowPadding.left(),
+				topMargin,
+				st::boxRowPadding.right(),
+				st::boxOptionListSkip));
+	}
+
+	box->addButton(
+		tr::lng_box_delete(),
+		[=] {
+			constexpr auto kDaySeconds = TimeId(86400);
+			const auto selected = CutoffOption(group->current());
+			const auto span = (selected == CutoffOption::Last24h)
+				? kDaySeconds
+				: (selected == CutoffOption::Last7d)
+				? (7 * kDaySeconds)
+				: (selected == CutoffOption::Last30d)
+				? (30 * kDaySeconds)
+				: TimeId(0);
+			const auto minDate = (span > 0)
+				? std::max<TimeId>(1, base::unixtime::now() - span)
+				: TimeId(0);
+			box->closeBox();
+			DeleteMyMessagesAfterConfirm(peer, minDate);
+		},
+		st::attentionBoxButton);
+	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+}
+
 Fn<void()> DeleteMyMessagesHandler(not_null<Window::SessionController*> controller, not_null<PeerData*> peer) {
-	return [=]
-	{
+	return [=] {
 		if (!controller->showFrozenError()) {
-			controller->show(Ui::MakeConfirmBox({
-				.text = tr::ayu_DeleteOwnMessagesConfirmation(tr::now),
-				.confirmed =
-				[=](Fn<void()> &&close)
-				{
-					DeleteMyMessagesAfterConfirm(peer);
-					close();
-				},
-				.confirmText = tr::lng_box_delete(),
-				.cancelText = tr::lng_cancel(),
-				.confirmStyle = &st::attentionBoxButton,
-			}));
+			controller->show(Box(DeleteOwnMessagesCutoffBox, peer));
 		}
 	};
+}
+
+void OpenQuickAdminRestrictBox(
+		not_null<Window::SessionController*> controller,
+		not_null<ChannelData*> channel,
+		not_null<UserData*> user,
+		bool hasAdminRights,
+		bool canEdit,
+		ChatRestrictionsInfo rights,
+		const QString &rank,
+		UserData *by,
+		TimeId since) {
+	auto box = Box<EditRestrictedBox>(
+		channel,
+		user,
+		hasAdminRights,
+		rights,
+		rank,
+		by,
+		since);
+	const auto raw = box.data();
+	if (canEdit) {
+		const auto weak = QPointer<EditRestrictedBox>(raw);
+		const auto close = [=] {
+			if (weak) {
+				weak->closeBox();
+			}
+		};
+		const auto done = [=](ChatRestrictionsInfo) {
+			close();
+		};
+		raw->setSaveCallback(SaveRestrictedCallback(
+			controller->uiShow(),
+			channel,
+			user,
+			done,
+			close));
+	}
+	controller->show(std::move(box));
+}
+
+[[nodiscard]] bool IsPathInsideDirectory(
+		const QString &canonicalFile,
+		const QString &dirPath) {
+	if (dirPath.isEmpty()) {
+		return false;
+	}
+	const auto canonicalDir = QFileInfo(dirPath).canonicalFilePath();
+	if (canonicalDir.isEmpty()) {
+		return false;
+	}
+	const auto prefix = canonicalDir.endsWith('/')
+		? canonicalDir
+		: (canonicalDir + '/');
+#ifdef Q_OS_WIN
+	constexpr auto kCase = Qt::CaseInsensitive;
+#else // Q_OS_WIN
+	constexpr auto kCase = Qt::CaseSensitive;
+#endif // Q_OS_WIN
+	return canonicalFile.startsWith(prefix, kCase);
+}
+
+[[nodiscard]] bool IsSafeDownloadedFile(
+		not_null<Main::Session*> session,
+		const QString &path) {
+	if (path.isEmpty()) {
+		return false;
+	}
+	const auto info = QFileInfo(path);
+	if (!info.exists() || !info.isFile() || info.isSymLink()) {
+		return false;
+	}
+	const auto canonicalFile = info.canonicalFilePath();
+	if (canonicalFile.isEmpty()) {
+		return false;
+	}
+	if (IsPathInsideDirectory(
+			canonicalFile,
+			File::DefaultDownloadPath(session))
+		|| IsPathInsideDirectory(
+			canonicalFile,
+			session->local().tempDirectory())) {
+		return true;
+	}
+	const auto configured = Core::App().settings().downloadPath();
+	if (!configured.isEmpty() && configured != FileDialog::Tmp()) {
+		return IsPathInsideDirectory(canonicalFile, configured);
+	}
+	return false;
 }
 
 }
@@ -483,6 +659,77 @@ void AddDeleteOwnMessagesAction(PeerData *peerData,
 		tr::ayu_DeleteOwnMessages(tr::now),
 		DeleteMyMessagesHandler(sessionController, peerData),
 		&st::menuIconTTL);
+}
+
+void AddQuickAdminAction(
+		not_null<Window::SessionController*> sessionController,
+		PeerData *groupPeer,
+		not_null<PeerData*> peer,
+		const Window::PeerMenuCallback &addCallback) {
+	if (!AyuSettings::getInstance().quickAdminOnAvatarRightClick()
+		|| !groupPeer
+		|| peer->isSelf()) {
+		return;
+	}
+	const auto channel = groupPeer->asChannel();
+	const auto user = peer->asUser();
+	if (!channel
+		|| !user
+		|| !channel->isMegagroup()
+		|| !channel->canBanMembers()
+		|| !channel->canRestrictParticipant(user)) {
+		return;
+	}
+	addCallback(
+		tr::ayu_QuickAdminActions(tr::now),
+		[=] {
+			channel->session().api().request(MTPchannels_GetParticipant(
+				channel->inputChannel(),
+				user->input()
+			)).done(crl::guard(sessionController, [=](
+					const MTPchannels_ChannelParticipant &result) {
+				result.match([&](
+						const MTPDchannels_channelParticipant &data) {
+					channel->owner().processUsers(data.vusers());
+					const auto participant = Api::ChatParticipant(
+						data.vparticipant(),
+						channel);
+					const auto hasAdminRights = participant.isCreatorOrAdmin();
+					const auto canEdit = !participant.isCreator()
+						&& (!hasAdminRights || participant.canBeEdited());
+					const auto by = participant.by()
+						? channel->owner().userLoaded(participant.by())
+						: nullptr;
+					OpenQuickAdminRestrictBox(
+						sessionController,
+						channel,
+						user,
+						hasAdminRights,
+						canEdit,
+						participant.restrictions(),
+						participant.rank(),
+						by,
+						participant.restrictedSince());
+				});
+			})).fail(crl::guard(sessionController, [=](
+					const MTP::Error &error) {
+				if (error.type() == u"USER_NOT_PARTICIPANT"_q) {
+					OpenQuickAdminRestrictBox(
+						sessionController,
+						channel,
+						user,
+						false,
+						true,
+						ChatRestrictionsInfo(),
+						QString(),
+						nullptr,
+						0);
+					return;
+				}
+				MTP::ShowErrorFallback(sessionController->uiShow(), error);
+			})).send();
+		},
+		&st::menuIconPermissions);
 }
 
 void AddHistoryAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
@@ -989,6 +1236,140 @@ void AddCreateFilterAction(not_null<Ui::PopupMenu*> menu,
 			controller->show(Settings::RegexEditBox(&filter, {}, getDialogIdFromPeer(item->history()->peer), true));
 		},
 		&st::menuIconAddToFolder);
+}
+
+void AddSetReminderAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller,
+		HistoryItem *item) {
+	const auto &settings = AyuSettings::getInstance();
+	if (!needToShowItem(settings.showReminderInContextMenu())
+		|| !item
+		|| !item->isRegular()
+		|| item->isLocal()
+		|| item->isService()
+		|| !item->allowsForward()) {
+		return;
+	}
+	const auto owner = &item->history()->owner();
+	const auto session = &item->history()->session();
+	auto ids = MessageIdsList();
+	for (const auto &fullId : owner->itemOrItsGroup(item)) {
+		if (const auto current = owner->message(fullId)) {
+			if (current->allowsForward()) {
+				ids.push_back(fullId);
+			}
+		}
+	}
+	if (ids.empty()) {
+		return;
+	}
+	menu->addAction(
+		tr::ayu_ContextSetReminder(tr::now),
+		[=] {
+			if (controller->showFrozenError()) {
+				return;
+			}
+			const auto self = session->user();
+			const auto details = SendMenu::Details{
+				.type = SendMenu::Type::Reminder,
+				.barePeerId = self->id.value,
+				.effectAllowed = false,
+			};
+			const auto submit = [=](Api::SendOptions options) {
+				const auto selfHistory = owner->history(self);
+				auto draft = selfHistory->resolveForwardDraft({
+					.ids = ids,
+					.options = Data::ForwardOptions::PreserveInfo,
+				});
+				if (draft.items.empty()) {
+					return;
+				}
+				auto action = Api::SendAction(selfHistory, options);
+				action.clearDraft = false;
+				session->api().forwardMessages(
+					std::move(draft),
+					action,
+					[] {});
+			};
+			controller->show(HistoryView::PrepareScheduleBox(
+				controller,
+				controller->uiShow(),
+				details,
+				submit));
+		},
+		&st::menuIconSchedule);
+}
+
+void AddDeleteDownloadedAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller,
+		HistoryItem *item) {
+	const auto &settings = AyuSettings::getInstance();
+	if (!needToShowItem(settings.showDeleteDownloadedInContextMenu())
+		|| !item) {
+		return;
+	}
+	const auto owner = &item->history()->owner();
+	const auto session = &item->history()->session();
+	struct Target {
+		FullMsgId itemId;
+		DocumentId documentId = 0;
+	};
+	auto targets = std::vector<Target>();
+	auto seen = base::flat_set<DocumentId>();
+	for (const auto &fullId : owner->itemOrItsGroup(item)) {
+		const auto current = owner->message(fullId);
+		const auto media = current ? current->media() : nullptr;
+		const auto document = media ? media->document() : nullptr;
+		if (!document || !seen.emplace(document->id).second) {
+			continue;
+		}
+		if (IsSafeDownloadedFile(session, document->filepath(true))) {
+			targets.push_back({ fullId, document->id });
+		}
+	}
+	if (targets.empty()) {
+		return;
+	}
+	menu->addAction(
+		tr::ayu_ContextDeleteDownloaded(tr::now),
+		[=] {
+			auto deletedAny = false;
+			for (const auto &target : targets) {
+				const auto document = owner->document(target.documentId);
+				const auto path = document->filepath(true);
+				if (!IsSafeDownloadedFile(session, path)) {
+					continue;
+				}
+				auto removed = false;
+				{
+					const auto &loc = document->location(false);
+					const auto enabled = loc.accessEnable();
+					const auto disableGuard = gsl::finally([&] {
+						if (enabled) {
+							loc.accessDisable();
+						}
+					});
+					removed = QFile::remove(path);
+				}
+				if (removed) {
+					deletedAny = true;
+					session->local().removeFileLocation(document->mediaKey());
+					[[maybe_unused]] const auto refreshed
+						= document->location(true);
+					owner->requestDocumentViewRepaint(document);
+					if (const auto current = owner->message(target.itemId)) {
+						owner->requestItemRepaint(current);
+					}
+				}
+			}
+			if (deletedAny) {
+				controller->showToast(
+					tr::ayu_DeleteDownloadedSuccess(tr::now));
+			}
+		},
+		&st::menuIconDelete);
 }
 
 } // namespace AyuUi

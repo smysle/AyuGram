@@ -27,12 +27,15 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QSaveFile>
 #include <QApplication>
+#include <algorithm>
+#include <array>
 
 using json = nlohmann::json;
 
 namespace {
 
 constexpr auto kSaveSettingsDelay = crl::time(500);
+constexpr auto kExportSchemaVersion = 1;
 
 bool settingsDirty = false;
 bool settingsLoaded = false;
@@ -40,6 +43,27 @@ std::unique_ptr<base::Timer> saveTimer;
 
 QString getSettingsPath() {
 	return cWorkingDir() + u"tdata/ayu_settings.json"_q;
+}
+
+void stripForbiddenSecretKeys(json &object) {
+	if (!object.is_object()) {
+		return;
+	}
+	static const std::array kForbidden = {
+		"llmApiKeys",
+		"deepLApiKey",
+		"deepLFreeApiKey",
+		"googleCloudTransKey",
+		"apiKey",
+		"apiKeys",
+		"passcodeHash",
+		"passcodeSalt",
+		"token",
+		"secret",
+	};
+	for (const auto *key : kForbidden) {
+		object.erase(key);
+	}
 }
 
 void repaintApp() {
@@ -408,9 +432,172 @@ void from_json(const nlohmann::json &j, MessageShotSettings &s) {
 	s._cloudThemeAccountId = j.value("cloudThemeAccountId", uint64(0));
 }
 
+void to_json(nlohmann::json &j, const LinkPreviewRule &r) {
+	j = nlohmann::json{
+		{"match", r.match},
+		{"replacement", r.replacement},
+		{"isRegex", r.isRegex},
+		{"enabled", r.enabled},
+	};
+}
+
+void from_json(const nlohmann::json &j, LinkPreviewRule &r) {
+	r.match = j.value("match", QString()).trimmed();
+	r.replacement = j.value("replacement", QString()).trimmed();
+	r.isRegex = j.value("isRegex", false);
+	r.enabled = j.value("enabled", true);
+}
+
+std::vector<LinkPreviewRule> AyuSettings::defaultLinkPreviewRules() {
+	return {
+		{ u"twitter.com"_q, u"fixupx.com"_q, false, true },
+		{ u"x.com"_q, u"fixupx.com"_q, false, true },
+		{ u"tiktok.com"_q, u"kktiktok.com"_q, false, true },
+		{ u"reddit.com"_q, u"vxreddit.com"_q, false, true },
+		{ u"instagram.com"_q, u"kkclip.com"_q, false, true },
+		{ u"pixiv.net"_q, u"phixiv.net"_q, false, true },
+	};
+}
+
 AyuSettings::AyuSettings()
 : _appIcon(AyuAssets::DEFAULT_ICON)
-, _editedMark(Core::IsAppLaunched() ? tr::lng_edited(tr::now) : QString("edited")) {
+, _editedMark(Core::IsAppLaunched() ? tr::lng_edited(tr::now) : QString("edited"))
+, _linkPreviewRules(defaultLinkPreviewRules()) {
+}
+
+void AyuSettings::applyFrom(const AyuSettings &other) {
+	_saveDeletedMessages = other._saveDeletedMessages.current();
+	_saveMessagesHistory = other._saveMessagesHistory.current();
+	_saveForBots = other._saveForBots.current();
+	_shadowBanIds = other._shadowBanIds;
+	_filtersEnabled = other._filtersEnabled.current();
+	_filtersEnabledInChats = other._filtersEnabledInChats.current();
+	_hideFromBlocked = other._hideFromBlocked.current();
+	_semiTransparentDeletedMessages = other._semiTransparentDeletedMessages.current();
+	_disableAds = other._disableAds.current();
+	_disableStories = other._disableStories.current();
+	_disableCustomBackgrounds = other._disableCustomBackgrounds.current();
+	_showOnlyAddedEmojisAndStickers = other._showOnlyAddedEmojisAndStickers.current();
+	_collapseSimilarChannels = other._collapseSimilarChannels.current();
+	_hideSimilarChannels = other._hideSimilarChannels.current();
+	_messageBubbleRadius = other._messageBubbleRadius.current();
+	_disableOpenLinkWarning = other._disableOpenLinkWarning.current();
+	_wideMultiplier = other._wideMultiplier.current();
+	_spoofWebviewAsAndroid = other._spoofWebviewAsAndroid.current();
+	_increaseWebviewHeight = other._increaseWebviewHeight.current();
+	_increaseWebviewWidth = other._increaseWebviewWidth.current();
+	_materialSwitches = other._materialSwitches.current();
+	_removeMessageTail = other._removeMessageTail.current();
+	_disableNotificationsDelay = other._disableNotificationsDelay.current();
+	_localPremium = other._localPremium.current();
+	_showChannelReactions = other._showChannelReactions.current();
+	_showGroupReactions = other._showGroupReactions.current();
+	_showPrivateChatReactions = other._showPrivateChatReactions.current();
+	_appIcon = other._appIcon.current();
+	_simpleQuotesAndReplies = other._simpleQuotesAndReplies.current();
+	_hideFastShare = other._hideFastShare.current();
+	_replaceBottomInfoWithIcons = other._replaceBottomInfoWithIcons.current();
+	_deletedMark = other._deletedMark.current();
+	_editedMark = other._editedMark.current();
+	_unlimitedRecentStickers = other._unlimitedRecentStickers.current();
+	_showReactionsPanelInContextMenu = other._showReactionsPanelInContextMenu.current();
+	_showViewsPanelInContextMenu = other._showViewsPanelInContextMenu.current();
+	_showHideMessageInContextMenu = other._showHideMessageInContextMenu.current();
+	_showUserMessagesInContextMenu = other._showUserMessagesInContextMenu.current();
+	_showMessageDetailsInContextMenu = other._showMessageDetailsInContextMenu.current();
+	_showRepeatMessageInContextMenu = other._showRepeatMessageInContextMenu.current();
+	_showAddFilterInContextMenu = other._showAddFilterInContextMenu.current();
+	_showAttachButtonInMessageField = other._showAttachButtonInMessageField.current();
+	_showCommandsButtonInMessageField = other._showCommandsButtonInMessageField.current();
+	_showEmojiButtonInMessageField = other._showEmojiButtonInMessageField.current();
+	_showMicrophoneButtonInMessageField = other._showMicrophoneButtonInMessageField.current();
+	_showAutoDeleteButtonInMessageField = other._showAutoDeleteButtonInMessageField.current();
+	_showGiftButtonInMessageField = other._showGiftButtonInMessageField.current();
+	_showAiEditorButtonInMessageField = other._showAiEditorButtonInMessageField.current();
+	_showAttachPopup = other._showAttachPopup.current();
+	_showEmojiPopup = other._showEmojiPopup.current();
+	_showMyProfileInDrawer = other._showMyProfileInDrawer.current();
+	_showBotsInDrawer = other._showBotsInDrawer.current();
+	_showNewGroupInDrawer = other._showNewGroupInDrawer.current();
+	_showNewChannelInDrawer = other._showNewChannelInDrawer.current();
+	_showContactsInDrawer = other._showContactsInDrawer.current();
+	_showCallsInDrawer = other._showCallsInDrawer.current();
+	_showSavedMessagesInDrawer = other._showSavedMessagesInDrawer.current();
+	_showLReadToggleInDrawer = other._showLReadToggleInDrawer.current();
+	_showSReadToggleInDrawer = other._showSReadToggleInDrawer.current();
+	_showNightModeToggleInDrawer = other._showNightModeToggleInDrawer.current();
+	_showGhostToggleInDrawer = other._showGhostToggleInDrawer.current();
+	_showStreamerToggleInDrawer = other._showStreamerToggleInDrawer.current();
+	_showGhostToggleInTray = other._showGhostToggleInTray.current();
+	_showStreamerToggleInTray = other._showStreamerToggleInTray.current();
+	_hidePremiumStatuses = other._hidePremiumStatuses.current();
+	_monoFont = other._monoFont.current();
+	_hideNotificationCounters = other._hideNotificationCounters.current();
+	_hideNotificationBadge = other._hideNotificationBadge.current();
+	_hideAllChatsFolder = other._hideAllChatsFolder.current();
+	_channelBottomButton = other._channelBottomButton.current();
+	_quickAdminShortcuts = other._quickAdminShortcuts.current();
+	_disableGreetingSticker = other._disableGreetingSticker.current();
+	_showPeerId = other._showPeerId.current();
+	_showMessageSeconds = other._showMessageSeconds.current();
+	_showMessageShot = other._showMessageShot.current();
+	_filterZalgo = other._filterZalgo.current();
+	_stickerConfirmation = other._stickerConfirmation.current();
+	_gifConfirmation = other._gifConfirmation.current();
+	_voiceConfirmation = other._voiceConfirmation.current();
+	_roundConfirmation = other._roundConfirmation.current();
+	_translationProvider = other._translationProvider.current();
+	_adaptiveCoverColor = other._adaptiveCoverColor.current();
+	_improveLinkPreviews = other._improveLinkPreviews.current();
+	_crashReporting = other._crashReporting.current();
+	_avatarCorners = other._avatarCorners.current();
+	_singleCornerRadius = other._singleCornerRadius.current();
+	_streamerMode = other._streamerMode.current();
+	_keepOriginalAfterTranslation = other._keepOriginalAfterTranslation.current();
+	_deepLMode = other._deepLMode.current();
+	_deepLFormality = other._deepLFormality.current();
+	_deepLxCustomApi = other._deepLxCustomApi.current();
+	_llmApiFormat = other._llmApiFormat.current();
+	_llmApiUrl = other._llmApiUrl.current();
+	_llmModel = other._llmModel.current();
+	_llmSystemPrompt = other._llmSystemPrompt.current();
+	_llmTemperature = other._llmTemperature.current();
+	_llmUseContext = other._llmUseContext.current();
+	_hideRepliesToBlocked = other._hideRepliesToBlocked.current();
+	_showForwardedOriginalDate = other._showForwardedOriginalDate.current();
+	_showPollVoteCountBeforeVote = other._showPollVoteCountBeforeVote.current();
+	_blockDangerousAutoDownload = other._blockDangerousAutoDownload.current();
+	_showReminderInContextMenu = other._showReminderInContextMenu.current();
+	_showDeleteDownloadedInContextMenu = other._showDeleteDownloadedInContextMenu.current();
+	_quickAdminOnAvatarRightClick = other._quickAdminOnAvatarRightClick.current();
+	_stripUrlTrackingParams = other._stripUrlTrackingParams.current();
+	_linkPreviewRules = other._linkPreviewRules;
+	_useGlobalGhostMode = other._useGlobalGhostMode.current();
+
+	for (auto it = _ghostAccounts.begin(); it != _ghostAccounts.end();) {
+		if (!other._ghostAccounts.contains(it->first)) {
+			it = _ghostAccounts.erase(it);
+		} else {
+			++it;
+		}
+	}
+	for (const auto &[accountId, src] : other._ghostAccounts) {
+		auto it = _ghostAccounts.find(accountId);
+		if (it == _ghostAccounts.end()) {
+			it = _ghostAccounts.emplace(
+				accountId,
+				std::make_unique<GhostModeAccountSettings>()).first;
+		}
+		auto &dst = *it->second;
+		dst._launchGhostOverrideApplied = false;
+		dst._launchGhostPersisted = {};
+		from_json(json(*src), dst);
+		if (cGhost()) {
+			dst.applyLaunchGhostOverride();
+		}
+	}
+
+	from_json(json(other._messageShotSettings), _messageShotSettings);
 }
 
 AyuSettings &AyuSettings::getInstance() {
@@ -531,9 +718,114 @@ void AyuSettings::finish() {
 }
 
 void AyuSettings::reset() {
-	getInstance() = AyuSettings();
+	auto &settings = getInstance();
+	settings.applyFrom(AyuSettings());
 	save();
 	AyuWorker::scheduleCheck();
+	FiltersCacheController::invalidateFilteredMessages();
+	FiltersCacheController::fireUpdate();
+	AyuFeatures::StreamerMode::apply(settings.streamerMode());
+	Ayu::Translator::TranslateManager::resetCache();
+	AyuUiSettings::setMonoFont(settings.monoFont());
+	AyuUiSettings::setWideMultiplier(settings.wideMultiplier());
+	AyuUiSettings::setMaterialSwitches(settings.materialSwitches());
+	AyuUiSettings::setAvatarCorners(settings.avatarCorners());
+	repaintApp();
+}
+
+QByteArray AyuSettings::exportDiffJson() {
+	ensureLoaded();
+	const auto current = json(getInstance());
+	const auto defaults = json(AyuSettings());
+	const auto defaultGhost = json(GhostModeAccountSettings());
+
+	auto diff = json::object();
+	for (const auto &[key, value] : current.items()) {
+		if (key == "ghostModeSettings" && value.is_object()) {
+			auto ghostDiff = json::object();
+			for (const auto &[accountKey, accountVal] : value.items()) {
+				if (accountVal != defaultGhost) {
+					ghostDiff[accountKey] = accountVal;
+				}
+			}
+			if (!ghostDiff.empty()) {
+				diff[key] = std::move(ghostDiff);
+			}
+		} else if (!defaults.contains(key) || defaults.at(key) != value) {
+			diff[key] = value;
+		}
+	}
+	stripForbiddenSecretKeys(diff);
+
+	const auto envelope = json{
+		{"schemaVersion", kExportSchemaVersion},
+		{"settings", std::move(diff)},
+	};
+	const auto dumped = envelope.dump(4);
+	return QByteArray(dumped.data(), int(dumped.size()));
+}
+
+ImportSettingsResult AyuSettings::importJson(const QByteArray &data) {
+	ensureLoaded();
+	try {
+		const auto root = json::parse(data.begin(), data.end());
+		if (!root.is_object()) {
+			return { false, false, u"Invalid JSON object"_q };
+		}
+
+		auto payload = root;
+		if (root.contains("settings")) {
+			if (!root.at("settings").is_object()) {
+				return { false, false, u"Invalid settings payload"_q };
+			}
+			if (root.contains("schemaVersion")) {
+				if (!root.at("schemaVersion").is_number_integer()) {
+					return { false, false, u"Invalid schemaVersion"_q };
+				}
+				const auto version = root.at("schemaVersion").get<int>();
+				if (version < 1 || version > kExportSchemaVersion) {
+					return {
+						false,
+						false,
+						u"Unsupported schemaVersion: %1"_q.arg(version),
+					};
+				}
+			}
+			payload = root.at("settings");
+		}
+		stripForbiddenSecretKeys(payload);
+
+		AyuSettings imported;
+		from_json(payload, imported);
+		imported.validate();
+
+		auto &current = getInstance();
+		const auto restartRequired =
+			(current.disableStories() != imported.disableStories())
+			|| (current.filterZalgo() != imported.filterZalgo())
+			|| (current.avatarCorners() != imported.avatarCorners())
+			|| (current.messageBubbleRadius() != imported.messageBubbleRadius())
+			|| (current.wideMultiplier() != imported.wideMultiplier());
+
+		current.applyFrom(imported);
+		save();
+		AyuWorker::scheduleCheck();
+		FiltersCacheController::invalidateFilteredMessages();
+		FiltersCacheController::fireUpdate();
+		AyuFeatures::StreamerMode::apply(current.streamerMode());
+		Ayu::Translator::TranslateManager::resetCache();
+		AyuUiSettings::setMonoFont(current.monoFont());
+		AyuUiSettings::setWideMultiplier(current.wideMultiplier());
+		AyuUiSettings::setMaterialSwitches(current.materialSwitches());
+		AyuUiSettings::setAvatarCorners(current.avatarCorners());
+		repaintApp();
+
+		return { true, restartRequired, QString() };
+	} catch (const std::exception &ex) {
+		return { false, false, QString::fromUtf8(ex.what()) };
+	} catch (...) {
+		return { false, false, u"Unknown parse error"_q };
+	}
 }
 
 GhostModeAccountSettings &AyuSettings::ghost(not_null<Main::Session*> session) {
@@ -616,11 +908,26 @@ void AyuSettings::validate() {
 	validateEnum(_showMessageDetailsInContextMenu, defaults._showMessageDetailsInContextMenu);
 	validateEnum(_showRepeatMessageInContextMenu, defaults._showRepeatMessageInContextMenu);
 	validateEnum(_showAddFilterInContextMenu, defaults._showAddFilterInContextMenu);
+	validateEnum(_showReminderInContextMenu, defaults._showReminderInContextMenu);
+	validateEnum(_showDeleteDownloadedInContextMenu, defaults._showDeleteDownloadedInContextMenu);
 
-	validateEnum(_translationProvider, defaults._translationProvider, 3);
+	validateEnum(_translationProvider, defaults._translationProvider, 5);
+	validateEnum(_deepLMode, defaults._deepLMode, 2);
+	validateEnum(_deepLFormality, defaults._deepLFormality, 2);
+	validateEnum(_llmApiFormat, defaults._llmApiFormat, 3);
+	validateRange(_llmTemperature, 0.0, 2.0, defaults._llmTemperature);
 	if ((_translationProvider.current() == TranslationProvider::Native)
 		&& !Platform::IsTranslateProviderAvailable()) {
 		_translationProvider = defaults._translationProvider.current();
+		modified = true;
+	}
+
+	const auto prevRulesSize = _linkPreviewRules.size();
+	std::erase_if(_linkPreviewRules, [](const LinkPreviewRule &rule) {
+		return rule.match.trimmed().isEmpty()
+			|| rule.replacement.trimmed().isEmpty();
+	});
+	if (_linkPreviewRules.size() != prevRulesSize) {
 		modified = true;
 	}
 
@@ -1178,6 +1485,141 @@ void AyuSettings::setStreamerMode(bool val) {
 	saveDelayed();
 }
 
+void AyuSettings::setKeepOriginalAfterTranslation(bool val) {
+	if (_keepOriginalAfterTranslation.current() == val) return;
+	_keepOriginalAfterTranslation = val;
+	repaintApp();
+	saveDelayed();
+}
+
+void AyuSettings::setDeepLMode(DeepLMode val) {
+	if (_deepLMode.current() == val) return;
+	_deepLMode = val;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setDeepLFormality(DeepLFormality val) {
+	if (_deepLFormality.current() == val) return;
+	_deepLFormality = val;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setDeepLxCustomApi(const QString &val) {
+	const auto trimmed = val.trimmed();
+	if (_deepLxCustomApi.current() == trimmed) return;
+	_deepLxCustomApi = trimmed;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setLlmApiFormat(LlmApiFormat val) {
+	if (_llmApiFormat.current() == val) return;
+	_llmApiFormat = val;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setLlmApiUrl(const QString &val) {
+	const auto trimmed = val.trimmed();
+	if (_llmApiUrl.current() == trimmed) return;
+	_llmApiUrl = trimmed;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setLlmModel(const QString &val) {
+	const auto trimmed = val.trimmed();
+	if (_llmModel.current() == trimmed) return;
+	_llmModel = trimmed;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setLlmSystemPrompt(const QString &val) {
+	if (_llmSystemPrompt.current() == val) return;
+	_llmSystemPrompt = val;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setLlmTemperature(double val) {
+	const auto clamped = std::clamp(val, 0.0, 2.0);
+	if (_llmTemperature.current() == clamped) return;
+	_llmTemperature = clamped;
+	Ayu::Translator::TranslateManager::resetCache();
+	saveDelayed();
+}
+
+void AyuSettings::setLlmUseContext(bool val) {
+	if (_llmUseContext.current() == val) return;
+	_llmUseContext = val;
+	saveDelayed();
+}
+
+void AyuSettings::setHideRepliesToBlocked(bool val) {
+	if (_hideRepliesToBlocked.current() == val) return;
+	_hideRepliesToBlocked = val;
+	FiltersCacheController::invalidateBlockedMessages();
+	FiltersCacheController::fireUpdate();
+	saveDelayed();
+}
+
+void AyuSettings::setShowForwardedOriginalDate(bool val) {
+	if (_showForwardedOriginalDate.current() == val) return;
+	_showForwardedOriginalDate = val;
+	repaintApp();
+	saveDelayed();
+}
+
+void AyuSettings::setShowPollVoteCountBeforeVote(bool val) {
+	if (_showPollVoteCountBeforeVote.current() == val) return;
+	_showPollVoteCountBeforeVote = val;
+	repaintApp();
+	saveDelayed();
+}
+
+void AyuSettings::setBlockDangerousAutoDownload(bool val) {
+	if (_blockDangerousAutoDownload.current() == val) return;
+	_blockDangerousAutoDownload = val;
+	saveDelayed();
+}
+
+void AyuSettings::setShowReminderInContextMenu(ContextMenuVisibility val) {
+	if (_showReminderInContextMenu.current() == val) return;
+	_showReminderInContextMenu = val;
+	saveDelayed();
+}
+
+void AyuSettings::setShowDeleteDownloadedInContextMenu(ContextMenuVisibility val) {
+	if (_showDeleteDownloadedInContextMenu.current() == val) return;
+	_showDeleteDownloadedInContextMenu = val;
+	saveDelayed();
+}
+
+void AyuSettings::setQuickAdminOnAvatarRightClick(bool val) {
+	if (_quickAdminOnAvatarRightClick.current() == val) return;
+	_quickAdminOnAvatarRightClick = val;
+	saveDelayed();
+}
+
+void AyuSettings::setStripUrlTrackingParams(bool val) {
+	if (_stripUrlTrackingParams.current() == val) return;
+	_stripUrlTrackingParams = val;
+	saveDelayed();
+}
+
+void AyuSettings::setLinkPreviewRules(std::vector<LinkPreviewRule> rules) {
+	std::erase_if(rules, [](const LinkPreviewRule &rule) {
+		return rule.match.trimmed().isEmpty()
+			|| rule.replacement.trimmed().isEmpty();
+	});
+	if (_linkPreviewRules == rules) return;
+	_linkPreviewRules = std::move(rules);
+	saveDelayed();
+}
+
 void to_json(nlohmann::json &j, const AyuSettings &s) {
 	auto ghostAccounts = nlohmann::json::object();
 	for (const auto &[key, value] : s._ghostAccounts) {
@@ -1274,6 +1716,25 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"avatarCorners", s._avatarCorners.current()},
 		{"singleCornerRadius", s._singleCornerRadius.current()},
 		{"streamerMode", s._streamerMode.current()},
+		{"keepOriginalAfterTranslation", s._keepOriginalAfterTranslation.current()},
+		{"deepLMode", s._deepLMode.current()},
+		{"deepLFormality", s._deepLFormality.current()},
+		{"deepLxCustomApi", s._deepLxCustomApi.current()},
+		{"llmApiFormat", s._llmApiFormat.current()},
+		{"llmApiUrl", s._llmApiUrl.current()},
+		{"llmModel", s._llmModel.current()},
+		{"llmSystemPrompt", s._llmSystemPrompt.current()},
+		{"llmTemperature", s._llmTemperature.current()},
+		{"llmUseContext", s._llmUseContext.current()},
+		{"hideRepliesToBlocked", s._hideRepliesToBlocked.current()},
+		{"showForwardedOriginalDate", s._showForwardedOriginalDate.current()},
+		{"showPollVoteCountBeforeVote", s._showPollVoteCountBeforeVote.current()},
+		{"blockDangerousAutoDownload", s._blockDangerousAutoDownload.current()},
+		{"showReminderInContextMenu", s._showReminderInContextMenu.current()},
+		{"showDeleteDownloadedInContextMenu", s._showDeleteDownloadedInContextMenu.current()},
+		{"quickAdminOnAvatarRightClick", s._quickAdminOnAvatarRightClick.current()},
+		{"stripUrlTrackingParams", s._stripUrlTrackingParams.current()},
+		{"linkPreviewRules", s._linkPreviewRules},
 		{"messageShotSettings", s._messageShotSettings}
 	};
 }
@@ -1378,6 +1839,27 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._avatarCorners = j.value("avatarCorners", defaults._avatarCorners.current());
 	s._singleCornerRadius = j.value("singleCornerRadius", defaults._singleCornerRadius.current());
 	s._streamerMode = j.value("streamerMode", defaults._streamerMode.current());
+	s._keepOriginalAfterTranslation = j.value("keepOriginalAfterTranslation", defaults._keepOriginalAfterTranslation.current());
+	s._deepLMode = j.value("deepLMode", defaults._deepLMode.current());
+	s._deepLFormality = j.value("deepLFormality", defaults._deepLFormality.current());
+	s._deepLxCustomApi = j.value("deepLxCustomApi", defaults._deepLxCustomApi.current());
+	s._llmApiFormat = j.value("llmApiFormat", defaults._llmApiFormat.current());
+	s._llmApiUrl = j.value("llmApiUrl", defaults._llmApiUrl.current());
+	s._llmModel = j.value("llmModel", defaults._llmModel.current());
+	s._llmSystemPrompt = j.value("llmSystemPrompt", defaults._llmSystemPrompt.current());
+	s._llmTemperature = j.value("llmTemperature", defaults._llmTemperature.current());
+	s._llmUseContext = j.value("llmUseContext", defaults._llmUseContext.current());
+	s._hideRepliesToBlocked = j.value("hideRepliesToBlocked", defaults._hideRepliesToBlocked.current());
+	s._showForwardedOriginalDate = j.value("showForwardedOriginalDate", defaults._showForwardedOriginalDate.current());
+	s._showPollVoteCountBeforeVote = j.value("showPollVoteCountBeforeVote", defaults._showPollVoteCountBeforeVote.current());
+	s._blockDangerousAutoDownload = j.value("blockDangerousAutoDownload", defaults._blockDangerousAutoDownload.current());
+	s._showReminderInContextMenu = j.value("showReminderInContextMenu", defaults._showReminderInContextMenu.current());
+	s._showDeleteDownloadedInContextMenu = j.value("showDeleteDownloadedInContextMenu", defaults._showDeleteDownloadedInContextMenu.current());
+	s._quickAdminOnAvatarRightClick = j.value("quickAdminOnAvatarRightClick", defaults._quickAdminOnAvatarRightClick.current());
+	s._stripUrlTrackingParams = j.value("stripUrlTrackingParams", defaults._stripUrlTrackingParams.current());
+	if (j.contains("linkPreviewRules") && j["linkPreviewRules"].is_array()) {
+		s._linkPreviewRules = j["linkPreviewRules"].get<std::vector<LinkPreviewRule>>();
+	}
 
 	if (j.contains("messageShotSettings") && j["messageShotSettings"].is_object()) {
 		j["messageShotSettings"].get_to(s._messageShotSettings);

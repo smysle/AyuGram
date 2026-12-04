@@ -101,6 +101,55 @@ constexpr auto kLineHeightAppearDuration = crl::time(100);
 constexpr auto kLineHeightAppearFinalDuration = crl::time(60);
 constexpr auto kMinWidthAppearDuration = crl::time(160);
 
+[[nodiscard]] bool ApplyForwardedWithOriginalDate(
+		not_null<const HistoryMessageForwarded*> forwarded,
+		const HistoryMessageVia *via,
+		not_null<const HistoryItem*> item) {
+	if (!AyuSettings::getInstance().showForwardedOriginalDate()
+		|| forwarded->originalDate <= 0
+		|| !forwarded->psaType.isEmpty()) {
+		return false;
+	}
+	auto context = Core::TextContext({
+		.session = &item->history()->session(),
+	});
+	auto userpic = tr::marked();
+	if (const auto copy = forwarded->originalSender) {
+		context.repaint = [=] {
+			copy->owner().requestItemRepaint(item);
+		};
+		userpic = Ui::Text::SingleCustomEmoji(
+			copy->owner().customEmojiManager().peerUserpicEmojiData(
+				copy,
+				st::fwdTextUserpicPadding));
+	}
+	auto marked = forwarded->phrase(via, std::move(userpic));
+	marked.append(
+		u" · "_q
+		+ langDateTime(base::unixtime::parse(forwarded->originalDate)));
+	forwarded->text.setMarkedText(
+		st::fwdTextStyle,
+		std::move(marked),
+		kMarkupTextOptions,
+		context);
+	const auto fromChannel = forwarded->originalSender
+		&& forwarded->originalSender->isChannel()
+		&& !forwarded->originalSender->isMegagroup();
+	forwarded->text.setLink(
+		1,
+		fromChannel
+			? JumpToMessageClickHandler(
+				forwarded->originalSender,
+				forwarded->originalId)
+			: forwarded->originalSender
+			? forwarded->originalSender->openLink()
+			: HiddenSenderInfo::ForwardClickHandler());
+	if (via) {
+		forwarded->text.setLink(2, via->link);
+	}
+	return true;
+}
+
 [[nodiscard]] DocumentId FromNameVerificationId(PeerData *from) {
 	const auto details = from ? from->botVerifyDetails() : nullptr;
 	return details ? details->iconId : 0;
@@ -1552,7 +1601,9 @@ QSize Message::performCountOptimalSize() {
 		const auto via = item->Get<HistoryMessageVia>();
 		const auto entry = logEntryOriginal();
 		if (forwarded) {
-			forwarded->create(via, item);
+			if (!ApplyForwardedWithOriginalDate(forwarded, via, item)) {
+				forwarded->create(via, item);
+			}
 		}
 
 		auto mediaDisplayed = false;

@@ -137,34 +137,37 @@ bool isEnabled(not_null<PeerData*> peer) {
 
 bool isBlocked(const not_null<HistoryItem*> item) {
 	const auto &settings = AyuSettings::getInstance();
+	if (!settings.filtersEnabled()) {
+		return false;
+	}
+
+	const auto isShadowBanned = [&](PeerData *peer) {
+		return peer
+			&& (peer->isUser() || peer->isBroadcast())
+			&& settings.isShadowBanned(getDialogIdFromPeer(peer));
+	};
 
 	auto shadowBanMatched = false;
-	const auto blocked = [&]() -> bool
-	{
-		const auto isShadowBanned = [&](PeerData *peer) {
-			return peer
-				&& (peer->isUser() || peer->isBroadcast())
-				&& settings.isShadowBanned(getDialogIdFromPeer(peer));
-		};
-
+	const auto blocked = [&]() -> bool {
 		if (isShadowBanned(item->from())
 			&& item->from()->id != item->history()->peer->id) {
 			shadowBanMatched = true;
 			return true;
 		}
 
-		if (item->from()->isUser()
-			&& item->from()->asUser()->isBlocked()) {
-			// don't hide messages if it's a dialog with blocked user
-			return item->from()->asUser()->id != item->history()->peer->id;
+		if (const auto user = item->from()->asUser()) {
+			if (user->isBlocked()) {
+				// don't hide messages if it's a dialog with blocked user
+				return user->id != item->history()->peer->id;
+			}
 		}
 
 		if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 			if (const auto originalSender = forwarded->originalSender) {
 				const auto originalShadowBanned = isShadowBanned(originalSender);
+				const auto originalUser = originalSender->asUser();
 				if (originalShadowBanned
-					|| (originalSender->isUser()
-						&& originalSender->asUser()->isBlocked())) {
+					|| (originalUser && originalUser->isBlocked())) {
 					shadowBanMatched = originalShadowBanned;
 					return true;
 				}
@@ -173,9 +176,52 @@ bool isBlocked(const not_null<HistoryItem*> item) {
 		return false;
 	}();
 
-	return settings.filtersEnabled()
-		&& (shadowBanMatched || settings.hideFromBlocked())
-		&& blocked;
+	if ((shadowBanMatched || settings.hideFromBlocked()) && blocked) {
+		return true;
+	}
+
+	if (settings.hideRepliesToBlocked() && !item->out()) {
+		if (const auto reply = item->Get<HistoryMessageReply>()) {
+			// Skip forum topic routing headers that aren't replies to a message.
+			const auto isTopicRootHeader = reply->topicPost()
+				&& !reply->externalPeerId()
+				&& (reply->messageId() == reply->topMessageId());
+			if (!isTopicRootHeader) {
+				PeerData *repliedFrom = nullptr;
+				if (const auto resolved = reply->resolvedMessage.get()) {
+					repliedFrom = resolved->from();
+				} else if (const auto replyId = reply->messageId()) {
+					const auto peerId = reply->externalPeerId()
+						? reply->externalPeerId()
+						: item->history()->peer->id;
+					if (const auto local = item->history()->owner().message(
+							peerId,
+							replyId)) {
+						repliedFrom = local->from();
+					}
+				}
+				if (!repliedFrom) {
+					if (const auto externalSenderId = reply->fields().externalSenderId) {
+						repliedFrom = item->history()->owner().peerLoaded(
+							externalSenderId);
+					}
+				}
+				if (repliedFrom
+					&& repliedFrom->id != item->history()->peer->id) {
+					if (isShadowBanned(repliedFrom)) {
+						return true;
+					}
+					if (const auto user = repliedFrom->asUser()) {
+						if (user->isBlocked()) {
+							return true;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return false;
 }
 
 bool isBlocked(const not_null<PeerData*> peer) {

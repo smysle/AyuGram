@@ -12,11 +12,11 @@
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtCore/QString>
+#include <QtNetwork/QNetworkAccessManager>
 
 namespace Ayu::Translator {
 
-class YandexTranslator final : public MultiThreadTranslator
-{
+class YandexTranslator final : public MultiThreadTranslator {
 	Q_OBJECT
 
 public:
@@ -33,6 +33,7 @@ private:
 
 	QNetworkAccessManager _nam;
 	QString _uuid;
+
 };
 
-}
+} // namespace Ayu::Translator

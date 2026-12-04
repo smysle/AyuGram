@@ -84,6 +84,24 @@ void TranslateTracker::setup() {
 	) | rpl::on_next([=](TranslationProvider) {
 		resetProvider();
 	}, _lifetime);
+
+	AyuSettings::getInstance().keepOriginalAfterTranslationChanges(
+	) | rpl::on_next([=](bool) {
+		const auto refresh = [&](not_null<History*> history) {
+			for (const auto &block : history->blocks) {
+				for (const auto &view : block->messages) {
+					const auto item = view->data();
+					if (item->Has<HistoryMessageTranslation>()) {
+						history->owner().requestItemTextRefresh(item);
+					}
+				}
+			}
+		};
+		refresh(_history);
+		if (const auto migrated = _history->migrateFrom()) {
+			refresh(migrated);
+		}
+	}, _lifetime);
 }
 
 bool TranslateTracker::enoughForRecognition() const {

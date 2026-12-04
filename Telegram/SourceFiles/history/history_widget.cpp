@@ -233,6 +233,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/telegram_helpers.h"
 #include "ayu/features/message_shot/message_shot.h"
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/features/translator/ayu_translate_provider.h"
 #include "boxes/abstract_box.h"
 
 
@@ -5745,9 +5746,28 @@ void HistoryWidget::setupSendMenu(
 	SetupMenuAndShortcuts(
 		button,
 		controller()->uiShow(),
-		[=] { return sendButtonMenuDetails(); },
+		[=] {
+			auto result = sendButtonMenuDetails();
+			result.translateDraft = (button == _send.get())
+				&& fieldHasSendText();
+			return result;
+		},
 		[=](Action value, Details details) {
-			if (value.type == ActionType::CaptionUp
+			if (value.type == ActionType::TranslateDraft) {
+				Ayu::Translator::ShowTranslateDraftBox(
+					controller()->uiShow(),
+					&session(),
+					prepareTextForEditMsg(),
+					crl::guard(this, [=](TextWithEntities result) {
+						setFieldText({
+							result.text,
+							TextUtilities::ConvertEntitiesToTextTags(
+								result.entities),
+						},
+						TextUpdateEvent::SaveDraft,
+						Ui::InputField::HistoryAction::NewEntry);
+					}));
+			} else if (value.type == ActionType::CaptionUp
 				|| value.type == ActionType::CaptionDown
 				|| value.type == ActionType::SpoilerOn
 				|| value.type == ActionType::SpoilerOff

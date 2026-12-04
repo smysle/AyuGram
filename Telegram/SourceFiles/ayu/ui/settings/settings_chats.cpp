@@ -107,6 +107,12 @@ void BuildGroupsAndChannels(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setQuickAdminShortcuts,
 	});
 	ayu.addSettingToggle({
+		.id = u"ayu/quickAdminOnAvatarRightClick"_q,
+		.title = tr::ayu_QuickAdminOnAvatar(),
+		.getter = &AyuSettings::quickAdminOnAvatarRightClick,
+		.setter = &AyuSettings::setQuickAdminOnAvatarRightClick,
+	});
+	ayu.addSettingToggle({
 		.id = u"ayu/disableGreetingSticker"_q,
 		.title = tr::ayu_DisableGreetingSticker(),
 		.getter = &AyuSettings::disableGreetingSticker,
@@ -211,6 +217,18 @@ void BuildMarks(
 		.title = tr::ayu_SimpleQuotesAndReplies(),
 		.getter = &AyuSettings::simpleQuotesAndReplies,
 		.setter = &AyuSettings::setSimpleQuotesAndReplies,
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/showForwardedOriginalDate"_q,
+		.title = tr::ayu_ShowForwardedOriginalDate(),
+		.getter = &AyuSettings::showForwardedOriginalDate,
+		.setter = &AyuSettings::setShowForwardedOriginalDate,
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/showPollVoteCountBeforeVote"_q,
+		.title = tr::ayu_ShowPollVoteCountBeforeVote(),
+		.getter = &AyuSettings::showPollVoteCountBeforeVote,
+		.setter = &AyuSettings::setShowPollVoteCountBeforeVote,
 	});
 
 	const auto semiTransparent = ayu.addSettingToggle({
@@ -352,6 +370,24 @@ void BuildContextMenuElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.options = options,
 		.setter = [](int i) { AyuSettings::getInstance().setShowRepeatMessageInContextMenu(static_cast<ContextMenuVisibility>(i)); },
 		.icon = { &st::ayuRepeatMenuIcon },
+	});
+	ayu.addChooseButton({
+		.id = u"ayu/showReminderInContextMenu"_q,
+		.title = tr::ayu_ContextSetReminder(),
+		.boxTitle = tr::ayu_SettingsContextMenuTitle(),
+		.initialSelection = static_cast<int>(settings->showReminderInContextMenu()),
+		.options = options,
+		.setter = [](int i) { AyuSettings::getInstance().setShowReminderInContextMenu(static_cast<ContextMenuVisibility>(i)); },
+		.icon = { &st::menuIconSchedule },
+	});
+	ayu.addChooseButton({
+		.id = u"ayu/showDeleteDownloadedInContextMenu"_q,
+		.title = tr::ayu_ContextDeleteDownloaded(),
+		.boxTitle = tr::ayu_SettingsContextMenuTitle(),
+		.initialSelection = static_cast<int>(settings->showDeleteDownloadedInContextMenu()),
+		.options = options,
+		.setter = [](int i) { AyuSettings::getInstance().setShowDeleteDownloadedInContextMenu(static_cast<ContextMenuVisibility>(i)); },
+		.icon = { &st::menuIconDelete },
 	});
 	if (settings->filtersEnabled()) {
 		ayu.addChooseButton({

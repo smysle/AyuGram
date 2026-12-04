@@ -7,22 +7,30 @@
 #include "ayu/features/translator/ayu_translator.h"
 
 #include "api/api_text_entities.h"
+#include "ayu/features/translator/implementations/deepl.h"
 #include "ayu/features/translator/implementations/google.h"
+#include "ayu/features/translator/implementations/llm.h"
 #include "ayu/features/translator/implementations/yandex.h"
 #include "base/weak_ptr.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
+#include "history/view/history_view_element.h"
+#include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_session.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QString>
 #include <QtNetwork/QNetworkReply>
+#include <algorithm>
 
 // todo: expose available languages from current translator and use in `ChooseTranslateToBox`
 
 namespace Ayu::Translator {
 namespace {
+
+constexpr auto kMaxLlmContextMessages = size_t(5);
+constexpr auto kMaxLlmContextMessageLength = 1000;
 
 BaseTranslator *translatorForProvider(TranslationProvider provider) {
 	switch (provider) {
@@ -30,11 +38,71 @@ BaseTranslator *translatorForProvider(TranslationProvider provider) {
 		return &YandexTranslator::instance();
 	case TranslationProvider::Google:
 		return &GoogleTranslator::instance();
+	case TranslationProvider::DeepL:
+		return &DeepLTranslator::instance();
+	case TranslationProvider::Llm:
+		return &LlmTranslator::instance();
 	case TranslationProvider::Telegram:
 	case TranslationProvider::Native:
 		return nullptr;
 	}
 	return nullptr;
+}
+
+[[nodiscard]] std::vector<QString> CollectContextMessages(
+		not_null<HistoryItem*> targetItem) {
+	auto collected = std::vector<QString>();
+	collected.reserve(kMaxLlmContextMessages);
+	const auto targetTopicRoot = targetItem->topicRootId();
+
+	const auto tryCollect = [&](not_null<HistoryItem*> candidate) -> bool {
+		if (candidate->isService()
+			|| candidate->isEmpty()
+			|| (candidate->topicRootId() != targetTopicRoot)) {
+			return false;
+		}
+		auto text = candidate->originalText().text.trimmed();
+		if (text.isEmpty()) {
+			return false;
+		}
+		if (text.size() > kMaxLlmContextMessageLength) {
+			text = text.left(kMaxLlmContextMessageLength);
+		}
+		collected.push_back(std::move(text));
+		return (collected.size() >= kMaxLlmContextMessages);
+	};
+
+	if (const auto view = targetItem->mainView()) {
+		for (auto prev = view->previousInBlocks()
+			; prev
+			; prev = prev->previousInBlocks()) {
+			if (tryCollect(prev->data())) {
+				break;
+			}
+		}
+	} else {
+		const auto history = targetItem->history();
+		for (auto blockIt = history->blocks.rbegin()
+			; blockIt != history->blocks.rend()
+				&& (collected.size() < kMaxLlmContextMessages)
+			; ++blockIt) {
+			const auto &messages = (*blockIt)->messages;
+			for (auto msgIt = messages.rbegin()
+				; msgIt != messages.rend()
+				; ++msgIt) {
+				const auto candidate = (*msgIt)->data();
+				if (candidate->id >= targetItem->id) {
+					continue;
+				}
+				if (tryCollect(candidate)) {
+					break;
+				}
+			}
+		}
+	}
+
+	std::reverse(collected.begin(), collected.end());
+	return collected;
 }
 
 } // namespace
@@ -109,17 +177,41 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 	std::vector<TextWithEntities> uncachedTexts;
 
 	const auto toLang = qs(req._toLang);
-	const auto fromLang = QStringLiteral("auto");
+	const auto fromLang = u"auto"_q;
+
+	auto contextMessages = std::vector<QString>();
+	const auto &settings = AyuSettings::getInstance();
+	if ((req._provider == TranslationProvider::Llm)
+		&& settings.llmUseContext()
+		&& req.session()
+		&& (req.ids().v.size() == 1)) {
+		if (const auto peerData = Data::PeerFromInputMTP(
+				&req.session()->data(),
+				req.peer())) {
+			const auto msgId = MsgId(req.ids().v[0].v);
+			if (const auto message = req.session()->data().message(
+					peerData->id,
+					msgId)) {
+				contextMessages = CollectContextMessages(message);
+			}
+		}
+	}
+	const auto skipCache = !contextMessages.empty();
 
 	if (!req.texts().v.isEmpty()) {
 		for (int i = 0; i < req.texts().v.size(); ++i) {
 			const auto text = qs(req.texts().v[i].data().vtext());
 
 			// todo: entities are not considered in cache key
-			const auto key = generateCacheKey(text, fromLang, toLang);
+			const auto key = skipCache
+				? QString()
+				: generateCacheKey(text, fromLang, toLang);
 			cacheKeys.push_back(key);
 
-			if (const auto cached = getFromCache(key)) {
+			const auto cached = (!skipCache && !key.isEmpty())
+				? getFromCache(key)
+				: std::nullopt;
+			if (cached) {
 				resultTexts.push_back(cached->translatedText);
 			} else {
 				const auto entities = Api::EntitiesFromMTP(
@@ -133,15 +225,20 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 				});
 			}
 		}
-	} else if (!req.ids().v.isEmpty()) {
+	} else if (!req.ids().v.isEmpty() && req.session()) {
 		if (const auto peerData = Data::PeerFromInputMTP(&req.session()->data(), req.peer())) {
 			for (int i = 0; i < req.ids().v.size(); ++i) {
 				const auto msgId = req.ids().v[i].v;
 				if (const auto message = req.session()->data().message(peerData->id, msgId)) {
-					const auto key = generateMessageCacheKey(peerData->id, msgId, fromLang, toLang);
+					const auto key = skipCache
+						? QString()
+						: generateMessageCacheKey(peerData->id, msgId, fromLang, toLang);
 					cacheKeys.push_back(key);
 
-					if (const auto cached = getFromCache(key)) {
+					const auto cached = (!skipCache && !key.isEmpty())
+						? getFromCache(key)
+						: std::nullopt;
+					if (cached) {
 						resultTexts.push_back(cached->translatedText);
 					} else {
 						resultTexts.push_back({});
@@ -181,7 +278,7 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		: base::weak_ptr<Main::Session>();
 
 	CallbackSuccess onSuccess = [this, id, resultTexts = std::move(resultTexts), cacheKeys = std::move(cacheKeys),
-			uncachedIndices = std::move(uncachedIndices), hasSession, weakSession](
+			uncachedIndices = std::move(uncachedIndices), hasSession, weakSession, skipCache](
 			const std::vector<TextWithEntities> &translated) mutable
 	{
 		const auto session = weakSession.get();
@@ -194,7 +291,7 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 			resultTexts[index] = translated[i];
 
 			const auto &key = cacheKeys[index];
-			if (!key.isEmpty()) {
+			if (!skipCache && !key.isEmpty()) {
 				insertToCache(
 					key,
 					CacheEntry{
@@ -235,6 +332,7 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		},
 		.parsedData = {
 			.texts = uncachedTexts,
+			.contextMessages = std::move(contextMessages),
 			.fromLang = fromLang,
 			.toLang = toLang,
 		},
@@ -242,7 +340,8 @@ mtpRequestId TranslateManager::performTranslation(Builder &req) {
 		.onFail = std::move(onFail),
 	};
 
-	if (const auto it = _pending.find(id); it != _pending.end()) {
+	const auto it = _pending.find(id);
+	if (it != _pending.end()) {
 		const auto translator = translatorForProvider(req._provider);
 		if (!translator) {
 			triggerFail(id);
@@ -273,8 +372,11 @@ bool TranslateManager::triggerFail(mtpRequestId id) {
 }
 
 void TranslateManager::resetCache() {
-	_cacheList.clear();
-	_cacheMap.clear();
+	if (!instance) {
+		return;
+	}
+	instance->_cacheList.clear();
+	instance->_cacheMap.clear();
 
 	// todo: remove all running requests
 }
@@ -291,14 +393,14 @@ void TranslateManager::init() {
 
 QString TranslateManager::generateCacheKey(const QString &text, const QString &fromLang, const QString &toLang) const {
 	const auto textHash = QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex();
-	return QStringLiteral("%1_%2_%3").arg(QString::fromLatin1(textHash), fromLang, toLang);
+	return u"%1_%2_%3"_q.arg(QString::fromLatin1(textHash), fromLang, toLang);
 }
 
 QString TranslateManager::generateMessageCacheKey(PeerId peerId,
 												  MsgId msgId,
 												  const QString &fromLang,
 												  const QString &toLang) const {
-	return QStringLiteral("%1_%2_%3_%4").arg(peerId.value).arg(msgId.bare).arg(fromLang, toLang);
+	return u"%1_%2_%3_%4"_q.arg(peerId.value).arg(msgId.bare).arg(fromLang, toLang);
 }
 
 void TranslateManager::insertToCache(const QString &key, const CacheEntry &entry) {

@@ -101,6 +101,21 @@ void BuildFiltersSettings(SectionBuilder &builder) {
 		}, blockedButton->lifetime());
 	}
 
+	const auto repliesToBlockedButton = builder.addButton({
+		.id = u"ayu/hideRepliesToBlocked"_q,
+		.title = tr::ayu_HideRepliesToBlocked(),
+		.st = &st::settingsButtonNoIcon,
+		.toggled = rpl::single(settings->hideRepliesToBlocked()),
+	});
+	if (repliesToBlockedButton) {
+		repliesToBlockedButton->toggledValue(
+		) | rpl::filter([=](bool enabled) {
+			return (enabled != settings->hideRepliesToBlocked());
+		}) | on_next([=](bool enabled) {
+			AyuSettings::getInstance().setHideRepliesToBlocked(enabled);
+		}, repliesToBlockedButton->lifetime());
+	}
+
 	builder.addSkip();
 }
 

@@ -17,8 +17,20 @@ class Session;
 
 namespace Ui {
 
+class Show;
+
 [[nodiscard]] std::unique_ptr<TranslateProvider> CreateAyuTranslateProvider(
 	not_null<Main::Session*> session,
 	TranslationProvider provider);
 
 } // namespace Ui
+
+namespace Ayu::Translator {
+
+void ShowTranslateDraftBox(
+	std::shared_ptr<Ui::Show> show,
+	not_null<Main::Session*> session,
+	TextWithEntities draft,
+	Fn<void(TextWithEntities)> apply);
+
+} // namespace Ayu::Translator

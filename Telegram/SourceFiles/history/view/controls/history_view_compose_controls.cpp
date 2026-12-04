@@ -147,6 +147,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "data/data_ai_compose_tones.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/features/translator/ayu_translate_provider.h"
 #include "history/history_item_components.h"
 
 
@@ -4242,6 +4243,22 @@ void ComposeControls::setupSendMenu(
 			|| action.type == ActionType::EditCover
 			|| action.type == ActionType::RemoveCover) {
 			_header->mediaEditManagerApply(action);
+		} else if (action.type == ActionType::TranslateDraft) {
+			if (_session) {
+				Ayu::Translator::ShowTranslateDraftBox(
+					_show,
+					_session,
+					prepareTextForEditMsg(),
+					crl::guard(_wrap.get(), [=](TextWithEntities result) {
+						setFieldText({
+							result.text,
+							TextUtilities::ConvertEntitiesToTextTags(
+								result.entities),
+						},
+						TextUpdateEvent::SaveDraft,
+						Ui::InputField::HistoryAction::NewEntry);
+					}));
+			}
 		} else if (action.type == ActionType::ReplyToForward) {
 			_replyToForwardRequests.fire({});
 		} else {
@@ -4260,6 +4277,9 @@ void ComposeControls::setupSendMenu(
 			auto result = sendButtonMenuDetails();
 			result.replyToForward = (button == _send.get())
 				&& canReplyToForward();
+			result.translateDraft = (button == _send.get())
+				&& !_field->isHidden()
+				&& HasSendText(_field);
 			return result;
 		},
 		sendAction,

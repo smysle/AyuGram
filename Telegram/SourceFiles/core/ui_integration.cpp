@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_url_handlers.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
+#include "ayu/features/url_hygiene/url_hygiene.h"
 
 
 namespace Core {
@@ -466,7 +467,7 @@ bool UiIntegration::handleUrlClick(
 		const QVariant &context) {
 	// Only our own token may be added below, never one that came with it,
 	// unless the url itself was given to us by the server for this login.
-	const auto url = context.value<ClickHandlerContext>().keepWebAuthTokens
+	auto url = context.value<ClickHandlerContext>().keepWebAuthTokens
 		? original
 		: UrlWithoutWebAuthTokens(original);
 	const auto local = Core::TryConvertUrlToLocal(url);
@@ -498,6 +499,9 @@ bool UiIntegration::handleUrlClick(
 	if (AyuUrlHandlers::IsUnsafeExternalUrl(url)) {
 		LOG(("AyuGram: Blocked opening unsafe url: %1").arg(url));
 		return true;
+	}
+	if (AyuSettings::getInstance().stripUrlTrackingParams()) {
+		url = Ayu::UrlHygiene::stripTrackingParams(url);
 	}
 
 	if (AyuUrlHandlers::TryHandleSpotify(url)) {

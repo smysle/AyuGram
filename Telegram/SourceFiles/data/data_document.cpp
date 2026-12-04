@@ -47,6 +47,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QMimeType>
 #include <QtCore/QMimeDatabase>
 #include <QtCore/QtEndian>
+#include <array>
+
+// AyuGram includes
+#include "ayu/ayu_settings.h"
 
 namespace {
 
@@ -115,6 +119,45 @@ void UpdateStickerSetIdentifier(
 		|| (code == 0x200E || code == 0x200F)
 		|| (code >= 0x202A && code <= 0x202E)
 		|| (code >= 0x2066 && code <= 0x2069);
+}
+
+[[nodiscard]] bool IsDangerousAutoDownloadExtension(const QString &name) {
+	auto clean = name.trimmed();
+	while (!clean.isEmpty()
+		&& (clean.back().isSpace() || clean.back() == '.')) {
+		clean.chop(1);
+	}
+	if (clean.isEmpty()) {
+		return false;
+	}
+	static const auto kExtensions = std::array{
+		u".dmg"_q,
+		u".pkg"_q,
+		u".app"_q,
+		u".command"_q,
+		u".exe"_q,
+		u".msi"_q,
+		u".bat"_q,
+		u".cmd"_q,
+		u".com"_q,
+		u".lnk"_q,
+		u".ps1"_q,
+		u".vbs"_q,
+		u".vbe"_q,
+		u".js"_q,
+		u".jse"_q,
+		u".scr"_q,
+		u".pif"_q,
+		u".reg"_q,
+		u".sh"_q,
+		u".apk"_q,
+	};
+	for (const auto &ext : kExtensions) {
+		if (clean.endsWith(ext, Qt::CaseInsensitive)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace
@@ -1230,6 +1273,12 @@ void DocumentData::save(
 		const QString &toFile,
 		LoadFromCloudSetting fromCloud,
 		bool autoLoading) {
+	if (autoLoading
+		&& AyuSettings::getInstance().blockDangerousAutoDownload()
+		&& (IsDangerousAutoDownloadExtension(_filename)
+			|| IsDangerousAutoDownloadExtension(toFile))) {
+		return;
+	}
 	Test::NotifyDocumentSave(this, toFile, autoLoading);
 	if (const auto media = activeMediaView(); media && media->loaded(true)) {
 		const auto &l = location(true);

@@ -9,10 +9,16 @@
 #include "api/api_text_entities.h"
 #include "ayu/features/translator/ayu_translator.h"
 #include "base/weak_ptr.h"
+#include "boxes/translate_box.h"
+#include "core/application.h"
+#include "core/core_settings.h"
 #include "data/data_msg_id.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
+#include "lang/lang_keys.h"
+#include "lang/translate_provider.h"
 #include "main/main_session.h"
+#include "ui/layers/show.h"
 
 #include <memory>
 
@@ -100,19 +106,23 @@ public:
 			doneAll();
 		};
 		const auto firstPeer = PeerId(requests.front().peerId);
-		auto allWithIds = true;
-		for (const auto &request : requests) {
-			if ((PeerId(request.peerId) != firstPeer) || (request.msgId == 0)) {
-				allWithIds = false;
-				break;
+		const auto peer = (firstPeer != PeerId(0))
+			? _session->data().peerLoaded(firstPeer)
+			: nullptr;
+		auto allWithIds = (peer != nullptr);
+		if (allWithIds) {
+			for (const auto &request : requests) {
+				if ((PeerId(request.peerId) != firstPeer)
+					|| (request.msgId == 0)
+					|| !_session->data().message(
+						firstPeer,
+						MsgId(request.msgId))) {
+					allWithIds = false;
+					break;
+				}
 			}
 		}
 		if (allWithIds) {
-			const auto peer = _session->data().peerLoaded(firstPeer);
-			if (!peer) {
-				failAll();
-				return;
-			}
 			auto ids = QVector<MTPint>();
 			ids.reserve(requests.size());
 			for (const auto &request : requests) {
@@ -203,6 +213,7 @@ private:
 
 	const not_null<Main::Session*> _session;
 	const TranslationProvider _provider;
+
 };
 
 } // namespace
@@ -216,3 +227,63 @@ std::unique_ptr<TranslateProvider> CreateAyuTranslateProvider(
 }
 
 } // namespace Ui
+
+namespace Ayu::Translator {
+
+void ShowTranslateDraftBox(
+		std::shared_ptr<Ui::Show> show,
+		not_null<Main::Session*> session,
+		TextWithEntities draft,
+		Fn<void(TextWithEntities)> apply) {
+	if (!show || !show->valid() || draft.text.trimmed().isEmpty() || !apply) {
+		return;
+	}
+	const auto weakSession = base::make_weak(session.get());
+	const auto currentTo = Core::App().settings().translateTo();
+	show->showBox(Ui::ChooseTranslateToBox(
+		currentTo,
+		[
+			show,
+			weakSession,
+			draft = std::move(draft),
+			apply = std::move(apply)
+		](LanguageId to) mutable {
+			const auto strongSession = weakSession.get();
+			if (!strongSession || !to) {
+				return;
+			}
+			auto provider = std::make_shared<std::unique_ptr<Ui::TranslateProvider>>(
+				Ui::CreateTranslateProvider(strongSession));
+			if (!provider || !*provider) {
+				if (show->valid()) {
+					show->showToast(tr::ayu_TranslateDraftFailed(tr::now));
+				}
+				return;
+			}
+			strongSession->lifetime().add([provider] {
+				provider->reset();
+			});
+			(*provider)->request(
+				Ui::TranslateProviderRequest{
+					.text = std::move(draft),
+				},
+				to,
+				[
+					show,
+					provider,
+					apply = std::move(apply)
+				](Ui::TranslateProviderResult result) {
+					provider->reset();
+					if (result.error == Ui::TranslateProviderError::None
+						&& result.text.has_value()
+						&& !result.text->empty()) {
+						apply(std::move(*result.text));
+					} else if (show->valid()) {
+						show->showToast(
+							tr::ayu_TranslateDraftFailed(tr::now));
+					}
+				});
+		}));
+}
+
+} // namespace Ayu::Translator

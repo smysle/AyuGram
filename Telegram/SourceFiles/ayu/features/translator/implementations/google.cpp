@@ -8,8 +8,6 @@
 
 #include "ayu/features/translator/html_parser.h"
 
-#include <algorithm>
-#include <memory>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -22,6 +20,8 @@
 #include <QtGui/QTextDocument>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
+#include <algorithm>
+#include <memory>
 
 namespace Ayu::Translator {
 
@@ -208,11 +208,11 @@ QStringList collectStrings(const QJsonValue &value) {
 	}
 	if (value.isObject()) {
 		const auto obj = value.toObject();
-		if (obj.contains(QStringLiteral("text"))) {
-			result.append(collectStrings(obj.value(QStringLiteral("text"))));
+		if (obj.contains(u"text"_q)) {
+			result.append(collectStrings(obj.value(u"text"_q)));
 		}
-		if (obj.contains(QStringLiteral("trans"))) {
-			result.append(collectStrings(obj.value(QStringLiteral("trans"))));
+		if (obj.contains(u"trans"_q)) {
+			result.append(collectStrings(obj.value(u"trans"_q)));
 		}
 	}
 	return result;
@@ -243,13 +243,20 @@ QPointer<QNetworkReply> GoogleTranslator::startSingleTranslation(
 		return nullptr;
 	}
 
-	const auto from = fromLang.trimmed().isEmpty() ? QStringLiteral("auto") : fromLang.trimmed();
+	const auto from = fromLang.trimmed().isEmpty()
+		? u"auto"_q
+		: fromLang.trimmed();
 	const auto to = toLang.trimmed();
 
-	auto textToTranslate = text.text;
-	textToTranslate = textToTranslate.replace(qsl("\n"), qsl("<br>"));
+	const auto useIdHtml = shouldWrapInHtml() && !text.entities.empty();
+	const auto encoded = useIdHtml
+		? Html::encodeForTranslation(text, Html::MarkupFormat::IdHtml)
+		: Html::encodeForTranslation(text, Html::MarkupFormat::Plain);
 
-	const auto preparedText = textToTranslate;
+	auto preparedText = encoded.encoded;
+	preparedText.replace(u"\r\n"_q, u"<br>"_q);
+	preparedText.replace(u"\n"_q, u"<br>"_q);
+
 	QJsonArray requestRoot;
 	QJsonArray requestPayload;
 	QJsonArray requestText;
@@ -258,70 +265,116 @@ QPointer<QNetworkReply> GoogleTranslator::startSingleTranslation(
 	requestPayload.append(from);
 	requestPayload.append(to);
 	requestRoot.append(requestPayload);
-	requestRoot.append(QStringLiteral("wt_lib"));
+	requestRoot.append(u"wt_lib"_q);
 	const auto body = QJsonDocument(requestRoot).toJson(QJsonDocument::Compact);
 
 	QNetworkRequest req(QUrl(QString::fromLatin1(kGoogleTranslateUrl)));
 	const auto userAgent = randomDesktopUserAgent();
 	req.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
-	req.setHeader(QNetworkRequest::ContentTypeHeader, QString::fromLatin1(kGoogleContentType));
-	req.setRawHeader(QByteArrayLiteral("Accept"), QByteArrayLiteral("application/json"));
-	req.setRawHeader(QByteArrayLiteral("X-Goog-Api-Key"), QByteArray(kGoogleDefaultApiKey));
+	req.setHeader(
+		QNetworkRequest::ContentTypeHeader,
+		QString::fromLatin1(kGoogleContentType));
+	req.setRawHeader(
+		QByteArrayLiteral("Accept"),
+		QByteArrayLiteral("application/json"));
+	req.setRawHeader(
+		QByteArrayLiteral("X-Goog-Api-Key"),
+		QByteArray(kGoogleDefaultApiKey));
 
+	applyAppProxy(_nam);
 	QPointer<QNetworkReply> reply = _nam.post(req, body);
 
 	auto timer = new QTimer(reply);
 	timer->setSingleShot(true);
 	timer->setInterval(15000);
-	QObject::connect(timer,
-					 &QTimer::timeout,
-					 reply,
-					 [reply]
-					 {
-						 if (!reply) return;
-						 if (reply->isRunning()) reply->abort();
-					 });
+	QObject::connect(
+		timer,
+		&QTimer::timeout,
+		reply,
+		[reply] {
+			if (!reply) {
+				return;
+			}
+			if (reply->isRunning()) {
+				reply->abort();
+			}
+		});
 	timer->start();
 
-	QObject::connect(reply,
-					 &QNetworkReply::finished,
-					 reply,
-					 [reply, onSuccess = onSuccess, onFail = onFail, timer]
-					 {
-						 if (!reply) return;
-						 timer->stop();
-						 const auto guard = std::unique_ptr<QNetworkReply, void(*)(QNetworkReply *)>(
-							 reply,
-							 [](QNetworkReply *r) { r->deleteLater(); });
-						 if (reply->error() != QNetworkReply::NoError) {
-							 if (onFail) onFail();
-							 return;
-						 }
-						 const auto body = reply->readAll();
-						 QJsonParseError parseError{};
-						 const auto doc = QJsonDocument::fromJson(body, &parseError);
-						 if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
-							 if (onFail) onFail();
-							 return;
-						 }
-						 const auto root = doc.array();
-						 if (root.isEmpty()) {
-						 	 if (onFail) onFail();
-						 	 return;
-						 }
-						 const auto translatedItems = collectStrings(root.at(0));
-						 const auto textOutCombined = translatedItems.join(QStringLiteral(" "));
-						 if (textOutCombined.trimmed().isEmpty()) {
-						 	 if (onFail) onFail();
-						 	 return;
-						 }
-						 const auto decodedText = decodeHtmlEntities(textOutCombined);
-						 if (onSuccess) onSuccess(shouldWrapInHtml()
-						 			  ? Html::htmlToEntities(decodedText)
-						 			  : TextWithEntities{decodedText});
-					 });
+	QObject::connect(
+		reply,
+		&QNetworkReply::finished,
+		reply,
+		[reply, onSuccess, onFail, timer, useIdHtml, encoded] {
+			if (!reply) {
+				return;
+			}
+			timer->stop();
+			const auto guard = std::unique_ptr<
+				QNetworkReply,
+				void(*)(QNetworkReply*)>(
+					reply,
+					[](QNetworkReply *r) { r->deleteLater(); });
+			if (reply->error() != QNetworkReply::NoError) {
+				if (onFail) {
+					onFail();
+				}
+				return;
+			}
+			const auto body = reply->readAll();
+			QJsonParseError parseError{};
+			const auto doc = QJsonDocument::fromJson(body, &parseError);
+			if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
+				if (onFail) {
+					onFail();
+				}
+				return;
+			}
+			const auto root = doc.array();
+			if (root.isEmpty()) {
+				if (onFail) {
+					onFail();
+				}
+				return;
+			}
+			const auto translatedItems = collectStrings(root.at(0));
+			const auto textOutCombined = translatedItems.join(u" "_q);
+			if (textOutCombined.trimmed().isEmpty()) {
+				if (onFail) {
+					onFail();
+				}
+				return;
+			}
+			if (useIdHtml) {
+				const auto decoded = Html::decodeFromTranslation(
+					textOutCombined,
+					encoded);
+				if (decoded.text.trimmed().isEmpty()) {
+					if (onFail) {
+						onFail();
+					}
+					return;
+				}
+				if (onSuccess) {
+					onSuccess(decoded);
+				}
+				return;
+			}
+			const auto decodedText = decodeHtmlEntities(textOutCombined);
+			if (decodedText.trimmed().isEmpty()) {
+				if (onFail) {
+					onFail();
+				}
+				return;
+			}
+			if (onSuccess) {
+				onSuccess(shouldWrapInHtml()
+					? Html::decodeFromTranslation(decodedText, encoded)
+					: TextWithEntities{ decodedText });
+			}
+		});
 
 	return reply;
 }
 
-}
+} // namespace Ayu::Translator

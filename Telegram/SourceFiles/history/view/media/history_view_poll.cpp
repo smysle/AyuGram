@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 // AyuGram includes
+#include "ayu/ayu_settings.h"
 #include "ayu/ui/ayu_userpic.h"
 
 
@@ -2336,6 +2337,13 @@ bool Poll::canSendVotes() const {
 
 bool Poll::showVotersCount() const {
 	if (voteRestricted()) {
+		return true;
+	}
+	if (AyuSettings::getInstance().showPollVoteCountBeforeVote()
+		&& !_voted
+		&& !showVotes()
+		&& !canSendVotes()
+		&& (_poll->totalVoters > 0)) {
 		return true;
 	}
 	if (_voted && !showVotes()) {

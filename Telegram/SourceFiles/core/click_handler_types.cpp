@@ -54,6 +54,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_url_handlers.h"
+#include "ayu/features/url_hygiene/url_hygiene.h"
 
 
 namespace {
@@ -527,7 +528,7 @@ void HiddenUrlClickHandler::Open(QString url, QVariant context) {
 		auto my = context.value<ClickHandlerContext>();
 		const auto isEmail = UrlClickHandler::IsEmail(url);
 		const auto external = QUrl(url);
-		const auto parsedUrl = external.scheme().isEmpty()
+		auto parsedUrl = external.scheme().isEmpty()
 			? QUrl::fromUserInput(url)
 			: external;
 		if (!isEmail
@@ -544,6 +545,11 @@ void HiddenUrlClickHandler::Open(QString url, QVariant context) {
 		}
 		if (!isEmail) {
 			url = QString::fromUtf8(parsedUrl.toEncoded());
+			if (AyuSettings::getInstance().stripUrlTrackingParams()
+				&& !AyuUrlHandlers::IsUnsafeExternalUrl(url)) {
+				url = Ayu::UrlHygiene::stripTrackingParams(url);
+				parsedUrl = QUrl(url);
+			}
 		}
 		auto openContext = context;
 		const auto forceConfirmation = my.forceExternalUrlConfirmation

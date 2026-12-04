@@ -6,33 +6,38 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_other.h"
 
-#include "lang_auto.h"
-#include "ayu/ayu_settings.h"
 #include "ayu/ui/boxes/donate_qr_box.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/settings/settings_main.h"
+#include "ayu/ayu_settings.h"
 #include "boxes/abstract_box.h"
 #include "core/application.h"
+#include "core/file_utilities.h"
 #include "lang/lang_text_entity.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
-#include "styles/style_menu_icons.h"
-#include "styles/style_settings.h"
-#include "ui/integration.h"
-#include "ui/painter.h"
-#include "ui/rect.h"
-#include "ui/vertical_list.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
 #include "ui/wrap/vertical_layout.h"
-#include "window/window_session_controller.h"
+#include "ui/integration.h"
+#include "ui/painter.h"
+#include "ui/rect.h"
+#include "ui/vertical_list.h"
 #include "window/themes/window_theme.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
+#include "lang_auto.h"
 
-#include <QDesktopServices>
-#include <QGuiApplication>
-#include <QSvgRenderer>
+#include <QtCore/QFile>
+#include <QtCore/QSaveFile>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
+#include <QtSvg/QSvgRenderer>
+
+#include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 
 namespace Settings {
 
@@ -193,6 +198,121 @@ void BuildCrashReporting(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 #endif
 }
 
+constexpr auto kMaxImportSettingsFileSize = qint64(5) * 1024 * 1024;
+
+[[nodiscard]] bool WriteSettingsExport(
+		const QString &path,
+		const QByteArray &data) {
+	if (path.isEmpty() || data.isEmpty()) {
+		return false;
+	}
+	auto file = QSaveFile(path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return false;
+	}
+	if (file.write(data) != qint64(data.size())) {
+		file.cancelWriting();
+		return false;
+	}
+	return file.commit();
+}
+
+[[nodiscard]] ImportSettingsResult ReadAndImportSettings(
+		const FileDialog::OpenResult &result) {
+	if (!result.remoteContent.isEmpty()) {
+		if (qint64(result.remoteContent.size()) > kMaxImportSettingsFileSize) {
+			return { false, false, u"File exceeds 5 MiB limit"_q };
+		}
+		return AyuSettings::importJson(result.remoteContent);
+	}
+	const auto path = result.paths.isEmpty()
+		? QString()
+		: result.paths.front();
+	if (path.isEmpty()) {
+		return { false, false, u"Empty file path"_q };
+	}
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		const auto error = file.errorString();
+		return {
+			false,
+			false,
+			error.isEmpty() ? u"Failed to open file"_q : error,
+		};
+	}
+	if (file.size() > kMaxImportSettingsFileSize) {
+		return { false, false, u"File exceeds 5 MiB limit"_q };
+	}
+	const auto data = file.read(kMaxImportSettingsFileSize + 1);
+	if (file.error() != QFileDevice::NoError) {
+		const auto error = file.errorString();
+		return {
+			false,
+			false,
+			error.isEmpty() ? u"Failed to read file"_q : error,
+		};
+	}
+	if (qint64(data.size()) > kMaxImportSettingsFileSize) {
+		return { false, false, u"File exceeds 5 MiB limit"_q };
+	}
+	return AyuSettings::importJson(data);
+}
+
+void ExportSettings(not_null<Window::SessionController*> controller) {
+	const auto guard = crl::guard(controller, [=](const QString &path) {
+		if (path.isEmpty()) {
+			return;
+		}
+		const auto data = AyuSettings::exportDiffJson();
+		const auto saved = WriteSettingsExport(path, data);
+		controller->showToast(saved
+			? tr::ayu_ExportSettingsSuccess(tr::now)
+			: tr::ayu_ExportSettingsFailed(tr::now));
+	});
+	FileDialog::GetWritePath(
+		controller->widget().get(),
+		tr::ayu_ExportSettings(tr::now),
+		u"JSON files (*.json)"_q,
+		u"ayu_settings_backup.json"_q,
+		guard);
+}
+
+void ImportSettings(not_null<Window::SessionController*> controller) {
+	const auto guard = crl::guard(controller, [=](
+			const FileDialog::OpenResult &openResult) {
+		if (openResult.paths.isEmpty()
+			&& openResult.remoteContent.isEmpty()) {
+			return;
+		}
+		const auto result = ReadAndImportSettings(openResult);
+		if (!result.ok) {
+			const auto error = result.error.isEmpty()
+				? u"Unknown error"_q
+				: result.error;
+			controller->showToast(tr::ayu_ImportSettingsFailed(
+				tr::now,
+				lt_error,
+				error));
+			return;
+		}
+		if (result.restartRequired) {
+			controller->show(Ui::MakeConfirmBox({
+				.text = tr::ayu_ImportSettingsRestart(),
+				.confirmed = [] { Core::Restart(); },
+				.confirmText = tr::lng_settings_restart_now(),
+				.cancelText = tr::lng_settings_restart_later(),
+			}));
+		} else {
+			controller->showToast(tr::ayu_ImportSettingsSuccess(tr::now));
+		}
+	});
+	FileDialog::GetOpenPath(
+		controller->widget().get(),
+		tr::ayu_ImportSettings(tr::now),
+		u"JSON files (*.json)"_q,
+		guard);
+}
+
 void BuildOtherThings(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 
@@ -205,6 +325,28 @@ void BuildOtherThings(SectionBuilder &builder) {
 			Core::Application::RegisterUrlScheme();
 			controller->showToast(tr::lng_box_done(tr::now));
 		},
+	});
+	builder.addButton({
+		.id = u"ayu/exportSettings"_q,
+		.title = tr::ayu_ExportSettings(),
+		.icon = { &st::menuIconExportTheme },
+		.onClick = [=] {
+			if (controller) {
+				ExportSettings(controller);
+			}
+		},
+		.keywords = { u"export"_q, u"backup"_q, u"json"_q },
+	});
+	builder.addButton({
+		.id = u"ayu/importSettings"_q,
+		.title = tr::ayu_ImportSettings(),
+		.icon = { &st::menuIconImportTheme },
+		.onClick = [=] {
+			if (controller) {
+				ImportSettings(controller);
+			}
+		},
+		.keywords = { u"import"_q, u"restore"_q, u"backup"_q, u"json"_q },
 	});
 	builder.addButton({
 		.id = u"ayu/resetSettings"_q,

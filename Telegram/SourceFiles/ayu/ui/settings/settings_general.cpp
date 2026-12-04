@@ -8,6 +8,8 @@
 
 #include "lang_auto.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/boxes/link_preview_rules_box.h"
+#include "ayu/ui/boxes/llm_settings_box.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/settings/settings_main.h"
@@ -17,14 +19,15 @@
 #include "platform/platform_translate_provider.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
-#include "styles/style_menu_icons.h"
-#include "styles/style_settings.h"
 #include "ui/boxes/single_choice_box.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
+
+#include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 
 namespace Settings {
 
@@ -39,9 +42,9 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	auto *settings = &AyuSettings::getInstance();
 
 	const auto options = std::vector{
-		std::pair(TranslationProvider::Telegram, QString("Telegram")),
-		std::pair(TranslationProvider::Google, QString("Google")),
-		std::pair(TranslationProvider::Yandex, QString("Yandex")),
+		std::pair(TranslationProvider::Telegram, u"Telegram"_q),
+		std::pair(TranslationProvider::Google, u"Google"_q),
+		std::pair(TranslationProvider::Yandex, u"Yandex"_q),
 	};
 	const auto nativeAvailable = Platform::IsTranslateProviderAvailable();
 	auto availableOptions = options;
@@ -50,14 +53,20 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 			TranslationProvider::Native,
 			[] {
 				if constexpr (Platform::IsMac()) {
-					return QString("macOS");
+					return u"macOS"_q;
 				} else if constexpr (Platform::IsWindows()) {
-					return QString("Windows");
+					return u"Windows"_q;
 				} else {
-					return QString("Linux");
+					return u"Linux"_q;
 				}
 			}()));
 	}
+	availableOptions.push_back(std::pair(
+		TranslationProvider::DeepL,
+		tr::ayu_TranslationProviderDeepL(tr::now)));
+	availableOptions.push_back(std::pair(
+		TranslationProvider::Llm,
+		tr::ayu_TranslationProviderLlm(tr::now)));
 	auto optionLabels = std::vector<QString>();
 	optionLabels.reserve(availableOptions.size());
 	for (const auto &option : availableOptions) {
@@ -78,41 +87,56 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		| rpl::map(getIndex)
 		| rpl::map([=](int val) { return availableOptions[val].second; });
 
+	const auto controller = builder.controller();
 	const auto button = builder.addButton({
 		.id = u"ayu/translationProvider"_q,
 		.title = tr::ayu_TranslationProvider(),
 		.st = &st::settingsButtonNoIcon,
 		.label = std::move(currentVal),
 		.onClick = [=] {
-			if (const auto controller = Core::App().activeWindow()->sessionController()) {
-				controller->show(Box(
-						[=](not_null<Ui::GenericBox*> box) {
-							const auto save = [=](int index) {
-								const auto option = availableOptions[index].first;
-								AyuSettings::getInstance().setTranslationProvider(option);
+			controller->show(Box(
+				[=](not_null<Ui::GenericBox*> box) {
+					const auto save = [=](int index) {
+						const auto option = availableOptions[index].first;
+						AyuSettings::getInstance().setTranslationProvider(option);
 
-								if constexpr (Platform::IsMac()) {
-									if (option == TranslationProvider::Native) {
-										controller->showToast(Ui::Toast::Config{
-											.text = tr::lng_translate_settings_use_platform_mac_about(tr::now, tr::rich),
-											.duration = 6 * crl::time(1000)
-										});
-									}
-								}
-							};
-							SingleChoiceBox(box, {
-								.title = tr::ayu_TranslationProvider(),
-								.options = optionLabels,
-								.initialSelection = getIndex(settings->translationProvider()),
-								.callback = save,
-							});
-						}));
-			}
+						if constexpr (Platform::IsMac()) {
+							if (option == TranslationProvider::Native) {
+								controller->showToast(Ui::Toast::Config{
+									.text = tr::lng_translate_settings_use_platform_mac_about(tr::now, tr::rich),
+									.duration = 6 * crl::time(1000)
+								});
+							}
+						}
+					};
+					SingleChoiceBox(box, {
+						.title = tr::ayu_TranslationProvider(),
+						.options = optionLabels,
+						.initialSelection = getIndex(settings->translationProvider()),
+						.callback = save,
+					});
+				}));
 		},
 	});
 	if (button) {
 		ayu.addBetaBadge(button);
 	}
+
+	builder.addButton({
+		.id = u"ayu/configureTranslator"_q,
+		.title = tr::ayu_ConfigureTranslator(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			AyuUi::ShowTranslatorSettingsBox(controller);
+		},
+	});
+
+	ayu.addSettingToggle({
+		.id = u"ayu/keepOriginalAfterTranslation"_q,
+		.title = tr::ayu_KeepOriginalAfterTranslation(),
+		.getter = &AyuSettings::keepOriginalAfterTranslation,
+		.setter = &AyuSettings::setKeepOriginalAfterTranslation,
+	});
 }
 
 void BuildShowPeerId(SectionBuilder &builder) {
@@ -234,6 +258,26 @@ void BuildQoLToggles(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.title = tr::ayu_ImproveLinkPreviews(),
 		.getter = &AyuSettings::improveLinkPreviews,
 		.setter = &AyuSettings::setImproveLinkPreviews,
+	});
+	builder.addButton({
+		.id = u"ayu/linkPreviewRules"_q,
+		.title = tr::ayu_ConfigureLinkPreviewRules(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			AyuUi::ShowLinkPreviewRulesBox(controller);
+		},
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/stripUrlTrackingParams"_q,
+		.title = tr::ayu_StripUrlTrackingParams(),
+		.getter = &AyuSettings::stripUrlTrackingParams,
+		.setter = &AyuSettings::setStripUrlTrackingParams,
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/blockDangerousAutoDownload"_q,
+		.title = tr::ayu_BlockDangerousAutoDownload(),
+		.getter = &AyuSettings::blockDangerousAutoDownload,
+		.setter = &AyuSettings::setBlockDangerousAutoDownload,
 	});
 	ayu.addCollapsibleToggle({
 		.id = u"ayu/confirmations"_q,

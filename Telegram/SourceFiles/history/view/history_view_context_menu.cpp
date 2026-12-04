@@ -1408,6 +1408,8 @@ void AddMessageActions(
 		AyuUi::AddHideMessageAction(menu, request.item);
 		AyuUi::AddUserMessagesAction(menu, request.item);
 		AyuUi::AddRepeatMessageAction(menu, request.item, context);
+		AyuUi::AddSetReminderAction(menu, list->controller(), request.item);
+		AyuUi::AddDeleteDownloadedAction(menu, list->controller(), request.item);
 		AyuUi::AddMessageDetailsAction(menu, request.item);
 	}
 

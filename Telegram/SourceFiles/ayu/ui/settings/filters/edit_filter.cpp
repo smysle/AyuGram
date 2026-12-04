@@ -32,7 +32,161 @@
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 
+#include <array>
+#include <chrono>
+#include <memory>
+
 namespace Settings {
+
+namespace {
+
+constexpr auto kReDoSTimeLimitSteps = int32_t(500);
+constexpr auto kReDoSStackLimitBytes = int32_t(256 * 1024);
+constexpr auto kReDoSProbeSmallLen = int32_t(2048);
+constexpr auto kReDoSProbeLargeLen = int32_t(4096);
+constexpr auto kReDoSMinBlowupUs = int64_t(5000);
+
+[[nodiscard]] bool IsRegexMetaChar(char16_t ch) {
+	static constexpr auto kMeta = std::array<char16_t, 14>{
+		u'^', u'$', u'.', u'*', u'+', u'?', u'(',
+		u')', u'[', u']', u'{', u'}', u'|', u'\\',
+	};
+	for (const auto entry : kMeta) {
+		if (ch == entry) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] bool IsDefaultProbeChar(char16_t ch) {
+	return (ch == u'a') || (ch == u'A') || (ch == u'x') || (ch == u'X');
+}
+
+[[nodiscard]] char16_t ExtractProbeLiteralChar(const QString &pattern) {
+	const auto len = pattern.size();
+	for (auto i = 0; i < len; ++i) {
+		const auto ch = pattern[i].unicode();
+		if (ch == u'\\') {
+			if (i + 1 >= len) {
+				break;
+			}
+			const auto next = pattern[++i].unicode();
+			if (next == u'd' || next == u'w') {
+				return u'0';
+			} else if (next == u's') {
+				return u' ';
+			} else if (next == u't') {
+				return u'\t';
+			} else if (next == u'n') {
+				return u'\n';
+			} else if (next >= 0x20
+				&& !QChar(next).isLetterOrNumber()
+				&& !IsDefaultProbeChar(next)) {
+				return next;
+			}
+			continue;
+		}
+		if (ch >= 0x20 && !IsRegexMetaChar(ch) && !IsDefaultProbeChar(ch)) {
+			return ch;
+		}
+	}
+	return u'0';
+}
+
+[[nodiscard]] bool IsRegexPotentiallyReDoS(
+		const QString &patternText,
+		bool caseInsensitive) {
+	if (patternText.isEmpty()) {
+		return false;
+	}
+	const auto icuPattern = icu::UnicodeString(
+		false,
+		reinterpret_cast<const UChar*>(patternText.constData()),
+		static_cast<int32_t>(patternText.length()));
+	const auto flags = UREGEX_MULTILINE
+		| (caseInsensitive ? UREGEX_CASE_INSENSITIVE : 0);
+
+	auto compileStatus = U_ZERO_ERROR;
+	auto parseError = UParseError();
+	const auto compiled = std::unique_ptr<icu::RegexPattern>(
+		icu::RegexPattern::compile(
+			icuPattern,
+			flags,
+			parseError,
+			compileStatus));
+	if (U_FAILURE(compileStatus) || !compiled) {
+		return false;
+	}
+
+	struct ProbeSpec {
+		char16_t repeatChar = 0;
+		char16_t sentinel = 0;
+	};
+	struct ProbeResult {
+		bool aborted = false;
+		int64_t elapsedUs = 0;
+	};
+
+	const auto literalChar = ExtractProbeLiteralChar(patternText);
+	const auto literalSentinel = (literalChar == u'!') ? u'?' : u'!';
+	const auto probes = std::array<ProbeSpec, 3>{{
+		{ u'a', u'!' },
+		{ u'x', u'\n' },
+		{ literalChar, literalSentinel },
+	}};
+
+	const auto runProbe = [&](const ProbeSpec &spec, int32_t repeatCount) {
+		auto sample = QString(repeatCount + 1, QChar(spec.repeatChar));
+		sample[repeatCount] = QChar(spec.sentinel);
+		const auto icuInput = icu::UnicodeString(
+			false,
+			reinterpret_cast<const UChar*>(sample.constData()),
+			static_cast<int32_t>(sample.length()));
+
+		auto status = U_ZERO_ERROR;
+		const auto matcher = std::unique_ptr<icu::RegexMatcher>(
+			compiled->matcher(icuInput, status));
+		if (U_FAILURE(status) || !matcher) {
+			return ProbeResult();
+		}
+		matcher->setTimeLimit(kReDoSTimeLimitSteps, status);
+		matcher->setStackLimit(kReDoSStackLimitBytes, status);
+		if (U_FAILURE(status)) {
+			return ProbeResult();
+		}
+
+		const auto started = std::chrono::steady_clock::now();
+		[[maybe_unused]] const auto matched = matcher->find(status);
+		const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - started).count();
+
+		const auto aborted = (status == U_REGEX_TIME_OUT)
+			|| (status == U_REGEX_STACK_OVERFLOW);
+		return ProbeResult{
+			.aborted = aborted,
+			.elapsedUs = elapsed,
+		};
+	};
+
+	for (const auto &spec : probes) {
+		const auto small = runProbe(spec, kReDoSProbeSmallLen);
+		if (small.aborted) {
+			return true;
+		}
+		const auto large = runProbe(spec, kReDoSProbeLargeLen);
+		if (large.aborted) {
+			return true;
+		}
+		if (large.elapsedUs >= kReDoSMinBlowupUs
+			&& large.elapsedUs > std::max<int64_t>(small.elapsedUs, 1) * 3) {
+			return true;
+		}
+	}
+	return false;
+}
+
+} // namespace
 
 std::vector<char> generate_uuid_bytes() {
 	// stolen somewhere from Internet
@@ -175,45 +329,17 @@ void RegexEditBuilder(
 
 	regexValue->setText(QString::fromStdString(data.text));
 
-	auto saveAndClose = [=, id = data.id]
-	{
-		const auto text = regexValue->getTextWithTags().text;
-		if (text.isEmpty()) {
-			return;
+	const auto weakBox = QPointer<Ui::GenericBox>(box.get());
+	const auto commitSave = [=](RegexFilter newFilter) {
+		if (weakBox) {
+			weakBox->closeBox();
 		}
 
-		std::string error;
-		if (!validateRegex(icu::UnicodeString::fromUTF8(text.toStdString()), error)) {
-			errorText->entity()->setText(QString::fromStdString(error));
-			errorText->show(anim::type::normal);
-			return;
-		}
-
-		RegexFilter newFilter;
-		newFilter.text = regexValue->getTextWithTags().text.toStdString();
-		newFilter.enabled = enabled->checked();
-		newFilter.caseInsensitive = caseInsensitive->checked();
-		newFilter.reversed = reversed->checked();
-
-		if (!showToast && dialogId.has_value()) {
-			newFilter.dialogId = dialogId;
-		}
-
-		if (!id.empty()) {
-			newFilter.id = id;
-		} else {
-			newFilter.id = generate_uuid_bytes();
-		}
-
-		box->closeBox();
-
-		crl::async([=]
-		{
+		crl::async([=] {
 			AyuDatabase::addRegexFilter(newFilter);
 			FiltersCacheController::rebuildCache();
 
-			crl::on_main([=]
-			{
+			crl::on_main([=] {
 				if (onDone) {
 					onDone(newFilter);
 				}
@@ -243,6 +369,52 @@ void RegexEditBuilder(
 				}
 			});
 		});
+	};
+
+	auto saveAndClose = [=, id = data.id] {
+		const auto text = regexValue->getTextWithTags().text;
+		if (text.isEmpty()) {
+			return;
+		}
+
+		std::string error;
+		if (!validateRegex(icu::UnicodeString::fromUTF8(text.toStdString()), error)) {
+			errorText->entity()->setText(QString::fromStdString(error));
+			errorText->show(anim::type::normal);
+			return;
+		}
+
+		RegexFilter newFilter;
+		newFilter.text = text.toStdString();
+		newFilter.enabled = enabled->checked();
+		newFilter.caseInsensitive = caseInsensitive->checked();
+		newFilter.reversed = reversed->checked();
+
+		if (!showToast && dialogId.has_value()) {
+			newFilter.dialogId = dialogId;
+		}
+
+		if (!id.empty()) {
+			newFilter.id = id;
+		} else {
+			newFilter.id = generate_uuid_bytes();
+		}
+
+		if (IsRegexPotentiallyReDoS(text, newFilter.caseInsensitive)) {
+			box->getDelegate()->show(Ui::MakeConfirmBox({
+				.text = tr::ayu_RegexReDoSWarning(tr::now),
+				.confirmed = [=](Fn<void()> &&close) {
+					close();
+					commitSave(newFilter);
+				},
+				.confirmText = tr::lng_settings_save(),
+				.cancelText = tr::lng_cancel(),
+				.confirmStyle = &st::attentionBoxButton,
+			}));
+			return;
+		}
+
+		commitSave(std::move(newFilter));
 	};
 
 	regexValue->submits() | rpl::on_next(saveAndClose, regexValue->lifetime());

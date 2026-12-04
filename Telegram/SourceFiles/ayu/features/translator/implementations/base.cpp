@@ -7,16 +7,21 @@
 #include "ayu/features/translator/implementations/base.h"
 
 #include "base/random.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "mtproto/mtproto_proxy_data.h"
 
-#include <cmath>
-#include <memory>
-#include <vector>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonValue>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkProxy>
+#include <cmath>
+#include <memory>
+#include <vector>
 
 namespace Ayu::Translator {
 
@@ -33,6 +38,26 @@ std::vector<QString> desktopUserAgents = {
 
 QString randomDesktopUserAgent() {
 	return desktopUserAgents[base::RandomIndex(static_cast<int>(desktopUserAgents.size()))];
+}
+
+void applyAppProxy(QNetworkAccessManager &nam) {
+	auto target = QNetworkProxy(QNetworkProxy::NoProxy);
+	if (Core::IsAppLaunched()) {
+		const auto &proxySettings = Core::App().settings().proxy();
+		if (proxySettings.isEnabled()) {
+			const auto proxy = proxySettings.selected();
+			if ((proxy.type == MTP::ProxyData::Type::Socks5
+				|| proxy.type == MTP::ProxyData::Type::Http)
+				&& proxy.valid()) {
+				target = MTP::ToNetworkProxy(MTP::ToDirectIpProxy(proxy));
+			}
+		} else if (proxySettings.isSystem()) {
+			target = QNetworkProxy(QNetworkProxy::DefaultProxy);
+		}
+	}
+	if (nam.proxy() != target) {
+		nam.setProxy(target);
+	}
 }
 
 bool shouldWrapInHtml() {
@@ -156,6 +181,7 @@ void MultiThreadTranslator::startTranslation(const StartTranslationArgs &args) {
 	{
 		MultiThreadTranslator *self = nullptr;
 		std::vector<TextWithEntities> inputs;
+		std::vector<QString> contextMessages;
 		QString from;
 		QString to;
 		CallbackSuccess onSuccess;
@@ -191,6 +217,7 @@ void MultiThreadTranslator::startTranslation(const StartTranslationArgs &args) {
 	auto state = std::make_shared<BatchState>();
 	state->self = this;
 	state->inputs = texts;
+	state->contextMessages = args.parsedData.contextMessages;
 	state->from = fromLang;
 	state->to = toLang;
 	state->onSuccess = args.onSuccess;
@@ -247,6 +274,7 @@ void MultiThreadTranslator::startTranslation(const StartTranslationArgs &args) {
 
 		MultiThreadArgs singleArgs;
 		singleArgs.parsedData.text = state->inputs[i];
+		singleArgs.parsedData.contextMessages = state->contextMessages;
 		singleArgs.parsedData.fromLang = state->from;
 		singleArgs.parsedData.toLang = state->to;
 		singleArgs.onSuccess = [state, attemptCompleted, i, finishSuccess](const TextWithEntities &translated) mutable
@@ -322,4 +350,4 @@ void MultiThreadTranslator::startTranslation(const StartTranslationArgs &args) {
 	state->pump();
 }
 
-}
+} // namespace Ayu::Translator

@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <unordered_set>
+#include <vector>
 
 
 namespace Main {
@@ -44,6 +45,44 @@ enum class TranslationProvider {
 	Google = 1,
 	Yandex = 2,
 	Native = 3,
+	DeepL = 4,
+	Llm = 5,
+};
+
+enum class DeepLMode {
+	Free = 0,
+	Pro = 1,
+	DeepLX = 2,
+};
+
+enum class DeepLFormality {
+	Default = 0,
+	More = 1,
+	Less = 2,
+};
+
+enum class LlmApiFormat {
+	OpenAiChat = 0,
+	OpenAiResponses = 1,
+	Anthropic = 2,
+	Custom = 3,
+};
+
+struct LinkPreviewRule {
+	QString match;
+	QString replacement;
+	bool isRegex = false;
+	bool enabled = true;
+
+	friend bool operator==(
+		const LinkPreviewRule &a,
+		const LinkPreviewRule &b) = default;
+};
+
+struct ImportSettingsResult {
+	bool ok = false;
+	bool restartRequired = false;
+	QString error;
 };
 
 enum class SendWithoutSoundOption {
@@ -75,7 +114,31 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TranslationProvider, {
 	{TranslationProvider::Google, "google"},
 	{TranslationProvider::Yandex, "yandex"},
 	{TranslationProvider::Native, "native"},
+	{TranslationProvider::DeepL, "deepl"},
+	{TranslationProvider::Llm, "llm"},
 })
+
+NLOHMANN_JSON_SERIALIZE_ENUM(DeepLMode, {
+	{DeepLMode::Free, "free"},
+	{DeepLMode::Pro, "pro"},
+	{DeepLMode::DeepLX, "deeplx"},
+})
+
+NLOHMANN_JSON_SERIALIZE_ENUM(DeepLFormality, {
+	{DeepLFormality::Default, "default"},
+	{DeepLFormality::More, "more"},
+	{DeepLFormality::Less, "less"},
+})
+
+NLOHMANN_JSON_SERIALIZE_ENUM(LlmApiFormat, {
+	{LlmApiFormat::OpenAiChat, "openai_chat"},
+	{LlmApiFormat::OpenAiResponses, "openai_responses"},
+	{LlmApiFormat::Anthropic, "anthropic"},
+	{LlmApiFormat::Custom, "custom"},
+})
+
+void to_json(nlohmann::json &j, const LinkPreviewRule &r);
+void from_json(const nlohmann::json &j, LinkPreviewRule &r);
 
 NLOHMANN_JSON_SERIALIZE_ENUM(SendWithoutSoundOption, {
 	{SendWithoutSoundOption::Never, 0},
@@ -268,6 +331,9 @@ public:
 	static void saveIfDirty();
 	static void finish();
 	static void reset();
+	[[nodiscard]] static QByteArray exportDiffJson();
+	[[nodiscard]] static ImportSettingsResult importJson(const QByteArray &data);
+	[[nodiscard]] static std::vector<LinkPreviewRule> defaultLinkPreviewRules();
 
 	[[nodiscard]] static GhostModeAccountSettings &ghost(not_null<Main::Session*> session);
 	[[nodiscard]] static GhostModeAccountSettings &ghost(uint64 userId);
@@ -372,6 +438,25 @@ public:
 	[[nodiscard]] int avatarCorners() const { return _avatarCorners.current(); }
 	[[nodiscard]] bool singleCornerRadius() const { return _singleCornerRadius.current(); }
 	[[nodiscard]] bool streamerMode() const { return _streamerMode.current(); }
+	[[nodiscard]] bool keepOriginalAfterTranslation() const { return _keepOriginalAfterTranslation.current(); }
+	[[nodiscard]] DeepLMode deepLMode() const { return _deepLMode.current(); }
+	[[nodiscard]] DeepLFormality deepLFormality() const { return _deepLFormality.current(); }
+	[[nodiscard]] const QString &deepLxCustomApi() const { return _deepLxCustomApi.current(); }
+	[[nodiscard]] LlmApiFormat llmApiFormat() const { return _llmApiFormat.current(); }
+	[[nodiscard]] const QString &llmApiUrl() const { return _llmApiUrl.current(); }
+	[[nodiscard]] const QString &llmModel() const { return _llmModel.current(); }
+	[[nodiscard]] const QString &llmSystemPrompt() const { return _llmSystemPrompt.current(); }
+	[[nodiscard]] double llmTemperature() const { return _llmTemperature.current(); }
+	[[nodiscard]] bool llmUseContext() const { return _llmUseContext.current(); }
+	[[nodiscard]] bool hideRepliesToBlocked() const { return _hideRepliesToBlocked.current(); }
+	[[nodiscard]] bool showForwardedOriginalDate() const { return _showForwardedOriginalDate.current(); }
+	[[nodiscard]] bool showPollVoteCountBeforeVote() const { return _showPollVoteCountBeforeVote.current(); }
+	[[nodiscard]] bool blockDangerousAutoDownload() const { return _blockDangerousAutoDownload.current(); }
+	[[nodiscard]] ContextMenuVisibility showReminderInContextMenu() const { return _showReminderInContextMenu.current(); }
+	[[nodiscard]] ContextMenuVisibility showDeleteDownloadedInContextMenu() const { return _showDeleteDownloadedInContextMenu.current(); }
+	[[nodiscard]] bool quickAdminOnAvatarRightClick() const { return _quickAdminOnAvatarRightClick.current(); }
+	[[nodiscard]] bool stripUrlTrackingParams() const { return _stripUrlTrackingParams.current(); }
+	[[nodiscard]] const std::vector<LinkPreviewRule> &linkPreviewRules() const { return _linkPreviewRules; }
 
 	void setSaveDeletedMessages(bool val);
 	void setSaveMessagesHistory(bool val);
@@ -459,6 +544,25 @@ public:
 	void setAvatarCorners(int val);
 	void setSingleCornerRadius(bool val);
 	void setStreamerMode(bool val);
+	void setKeepOriginalAfterTranslation(bool val);
+	void setDeepLMode(DeepLMode val);
+	void setDeepLFormality(DeepLFormality val);
+	void setDeepLxCustomApi(const QString &val);
+	void setLlmApiFormat(LlmApiFormat val);
+	void setLlmApiUrl(const QString &val);
+	void setLlmModel(const QString &val);
+	void setLlmSystemPrompt(const QString &val);
+	void setLlmTemperature(double val);
+	void setLlmUseContext(bool val);
+	void setHideRepliesToBlocked(bool val);
+	void setShowForwardedOriginalDate(bool val);
+	void setShowPollVoteCountBeforeVote(bool val);
+	void setBlockDangerousAutoDownload(bool val);
+	void setShowReminderInContextMenu(ContextMenuVisibility val);
+	void setShowDeleteDownloadedInContextMenu(ContextMenuVisibility val);
+	void setQuickAdminOnAvatarRightClick(bool val);
+	void setStripUrlTrackingParams(bool val);
+	void setLinkPreviewRules(std::vector<LinkPreviewRule> rules);
 
 	[[nodiscard]] rpl::producer<bool> useGlobalGhostModeValue() const { return _useGlobalGhostMode.value(); }
 	[[nodiscard]] rpl::producer<bool> useGlobalGhostModeChanges() const { return _useGlobalGhostMode.changes(); }
@@ -634,12 +738,49 @@ public:
 	[[nodiscard]] rpl::producer<bool> singleCornerRadiusChanges() const { return _singleCornerRadius.changes(); }
 	[[nodiscard]] rpl::producer<bool> streamerModeValue() const { return _streamerMode.value(); }
 	[[nodiscard]] rpl::producer<bool> streamerModeChanges() const { return _streamerMode.changes(); }
+	[[nodiscard]] rpl::producer<bool> keepOriginalAfterTranslationValue() const { return _keepOriginalAfterTranslation.value(); }
+	[[nodiscard]] rpl::producer<bool> keepOriginalAfterTranslationChanges() const { return _keepOriginalAfterTranslation.changes(); }
+	[[nodiscard]] rpl::producer<DeepLMode> deepLModeValue() const { return _deepLMode.value(); }
+	[[nodiscard]] rpl::producer<DeepLMode> deepLModeChanges() const { return _deepLMode.changes(); }
+	[[nodiscard]] rpl::producer<DeepLFormality> deepLFormalityValue() const { return _deepLFormality.value(); }
+	[[nodiscard]] rpl::producer<DeepLFormality> deepLFormalityChanges() const { return _deepLFormality.changes(); }
+	[[nodiscard]] rpl::producer<QString> deepLxCustomApiValue() const { return _deepLxCustomApi.value(); }
+	[[nodiscard]] rpl::producer<QString> deepLxCustomApiChanges() const { return _deepLxCustomApi.changes(); }
+	[[nodiscard]] rpl::producer<LlmApiFormat> llmApiFormatValue() const { return _llmApiFormat.value(); }
+	[[nodiscard]] rpl::producer<LlmApiFormat> llmApiFormatChanges() const { return _llmApiFormat.changes(); }
+	[[nodiscard]] rpl::producer<QString> llmApiUrlValue() const { return _llmApiUrl.value(); }
+	[[nodiscard]] rpl::producer<QString> llmApiUrlChanges() const { return _llmApiUrl.changes(); }
+	[[nodiscard]] rpl::producer<QString> llmModelValue() const { return _llmModel.value(); }
+	[[nodiscard]] rpl::producer<QString> llmModelChanges() const { return _llmModel.changes(); }
+	[[nodiscard]] rpl::producer<QString> llmSystemPromptValue() const { return _llmSystemPrompt.value(); }
+	[[nodiscard]] rpl::producer<QString> llmSystemPromptChanges() const { return _llmSystemPrompt.changes(); }
+	[[nodiscard]] rpl::producer<double> llmTemperatureValue() const { return _llmTemperature.value(); }
+	[[nodiscard]] rpl::producer<double> llmTemperatureChanges() const { return _llmTemperature.changes(); }
+	[[nodiscard]] rpl::producer<bool> llmUseContextValue() const { return _llmUseContext.value(); }
+	[[nodiscard]] rpl::producer<bool> llmUseContextChanges() const { return _llmUseContext.changes(); }
+	[[nodiscard]] rpl::producer<bool> hideRepliesToBlockedValue() const { return _hideRepliesToBlocked.value(); }
+	[[nodiscard]] rpl::producer<bool> hideRepliesToBlockedChanges() const { return _hideRepliesToBlocked.changes(); }
+	[[nodiscard]] rpl::producer<bool> showForwardedOriginalDateValue() const { return _showForwardedOriginalDate.value(); }
+	[[nodiscard]] rpl::producer<bool> showForwardedOriginalDateChanges() const { return _showForwardedOriginalDate.changes(); }
+	[[nodiscard]] rpl::producer<bool> showPollVoteCountBeforeVoteValue() const { return _showPollVoteCountBeforeVote.value(); }
+	[[nodiscard]] rpl::producer<bool> showPollVoteCountBeforeVoteChanges() const { return _showPollVoteCountBeforeVote.changes(); }
+	[[nodiscard]] rpl::producer<bool> blockDangerousAutoDownloadValue() const { return _blockDangerousAutoDownload.value(); }
+	[[nodiscard]] rpl::producer<bool> blockDangerousAutoDownloadChanges() const { return _blockDangerousAutoDownload.changes(); }
+	[[nodiscard]] rpl::producer<ContextMenuVisibility> showReminderInContextMenuValue() const { return _showReminderInContextMenu.value(); }
+	[[nodiscard]] rpl::producer<ContextMenuVisibility> showReminderInContextMenuChanges() const { return _showReminderInContextMenu.changes(); }
+	[[nodiscard]] rpl::producer<ContextMenuVisibility> showDeleteDownloadedInContextMenuValue() const { return _showDeleteDownloadedInContextMenu.value(); }
+	[[nodiscard]] rpl::producer<ContextMenuVisibility> showDeleteDownloadedInContextMenuChanges() const { return _showDeleteDownloadedInContextMenu.changes(); }
+	[[nodiscard]] rpl::producer<bool> quickAdminOnAvatarRightClickValue() const { return _quickAdminOnAvatarRightClick.value(); }
+	[[nodiscard]] rpl::producer<bool> quickAdminOnAvatarRightClickChanges() const { return _quickAdminOnAvatarRightClick.changes(); }
+	[[nodiscard]] rpl::producer<bool> stripUrlTrackingParamsValue() const { return _stripUrlTrackingParams.value(); }
+	[[nodiscard]] rpl::producer<bool> stripUrlTrackingParamsChanges() const { return _stripUrlTrackingParams.changes(); }
 
 	friend void to_json(nlohmann::json &j, const AyuSettings &s);
 	friend void from_json(const nlohmann::json &j, AyuSettings &s);
 
 private:
 	AyuSettings();
+	void applyFrom(const AyuSettings &other);
 
 	[[nodiscard]] uint64 getOverriddenGhostUserId(uint64 userId) const { return _useGlobalGhostMode.current() ? 0 : userId; }
 
@@ -730,11 +871,31 @@ private:
 	rpl::variable<int> _avatarCorners = 23;
 	rpl::variable<bool> _singleCornerRadius = false;
 	rpl::variable<bool> _streamerMode = false;
+	rpl::variable<bool> _keepOriginalAfterTranslation = false;
+	rpl::variable<DeepLMode> _deepLMode = DeepLMode::Free;
+	rpl::variable<DeepLFormality> _deepLFormality = DeepLFormality::Default;
+	rpl::variable<QString> _deepLxCustomApi;
+	rpl::variable<LlmApiFormat> _llmApiFormat = LlmApiFormat::OpenAiChat;
+	rpl::variable<QString> _llmApiUrl = u"https://api.openai.com/v1"_q;
+	rpl::variable<QString> _llmModel = u"gpt-4.1-mini"_q;
+	rpl::variable<QString> _llmSystemPrompt;
+	rpl::variable<double> _llmTemperature = 0.3;
+	rpl::variable<bool> _llmUseContext = false;
+	rpl::variable<bool> _hideRepliesToBlocked = false;
+	rpl::variable<bool> _showForwardedOriginalDate = false;
+	rpl::variable<bool> _showPollVoteCountBeforeVote = false;
+	rpl::variable<bool> _blockDangerousAutoDownload = false;
+	rpl::variable<ContextMenuVisibility> _showReminderInContextMenu = ContextMenuVisibility::Visible;
+	rpl::variable<ContextMenuVisibility> _showDeleteDownloadedInContextMenu = ContextMenuVisibility::VisibleWithModifier;
+	rpl::variable<bool> _quickAdminOnAvatarRightClick = true;
+	rpl::variable<bool> _stripUrlTrackingParams = false;
+	std::vector<LinkPreviewRule> _linkPreviewRules;
 
 	rpl::variable<bool> _useGlobalGhostMode = true;
 	std::map<uint64, std::unique_ptr<GhostModeAccountSettings>> _ghostAccounts;
 
 	MessageShotSettings _messageShotSettings;
+
 };
 
 void to_json(nlohmann::json &j, const AyuSettings &s);

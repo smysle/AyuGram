@@ -780,6 +780,12 @@ FillMenuResult FillSendMenu(
 			[=] { action({ .type = ActionType::ReplyToForward }, details); },
 			&icons.menuReply);
 	}
+	if (sending && details.translateDraft) {
+		menu->addAction(
+			tr::ayu_TranslateDraft(tr::now),
+			[=] { action({ .type = ActionType::TranslateDraft }, details); },
+			&st::menuIconTranslate);
+	}
 
 	if ((type != Type::Disabled)
 		&& ((details.spoiler != SpoilerState::None)

@@ -61,19 +61,20 @@ public:
 
     private:
         TranslateManager *_manager = nullptr;
-        Main::Session* _session;
+        Main::Session *_session = nullptr;
 
         MTPflags<MTPmessages_translateText::Flags> _flags;
         MTPInputPeer _peer;
         MTPVector<MTPint> _idList;
         MTPVector<MTPTextWithEntities> _text;
         MTPstring _toLang;
-        TranslationProvider _provider;
+        TranslationProvider _provider = TranslationProvider::Telegram;
 
         std::function<void(const Result &)> _done;
         std::function<void(const MTP::Error &)> _fail;
 
         friend class TranslateManager;
+
     };
 
     TranslateManager() = default;
@@ -94,7 +95,7 @@ public:
     bool triggerDone(mtpRequestId id, const Result &result);
     bool triggerFail(mtpRequestId id);
 
-    void resetCache();
+    static void resetCache();
 
     static TranslateManager *currentInstance();
     static void init();
@@ -127,6 +128,7 @@ private:
 
     mtpRequestId _nextId = 1;
     std::unordered_map<mtpRequestId, Pending> _pending;
+
 };
 
 } // namespace Ayu::Translator

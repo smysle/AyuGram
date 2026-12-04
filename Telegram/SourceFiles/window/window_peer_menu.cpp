@@ -4583,6 +4583,8 @@ void FillSenderUserpicMenu(
 			}
 		}
 	}
+
+	AyuUi::AddQuickAdminAction(controller, groupPeer, peer, addAction);
 }
 
 void AddSenderUserpicModerateAction(

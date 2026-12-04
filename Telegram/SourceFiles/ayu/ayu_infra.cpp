@@ -7,6 +7,7 @@
 #include "ayu/ayu_infra.h"
 
 #include "ayu/ayu_lang.h"
+#include "ayu/ayu_secrets.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_ui_settings.h"
 #include "ayu/ayu_worker.h"
@@ -69,6 +70,7 @@ void initIcon() {
 
 void init() {
 	AyuSettings::ensureLoaded();
+	AyuSecrets::ensureLoaded();
 	initLang();
 	initDatabase();
 	initUiSettings();
@@ -81,6 +83,7 @@ void init() {
 void finish() {
 	AyuWorker::finish();
 	AyuSettings::finish();
+	AyuSecrets::finish();
 }
 
 }

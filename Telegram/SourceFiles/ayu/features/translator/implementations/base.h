@@ -8,12 +8,15 @@
 
 #include "apiwrap.h"
 
-#include <functional>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtNetwork/QNetworkReply>
+#include <functional>
+#include <vector>
+
+class QNetworkAccessManager;
 
 namespace Main {
 class Session;
@@ -27,6 +30,8 @@ using CallbackFail = std::function<void()>;
 using MultiThreadCallbackSuccess = std::function<void(const TextWithEntities &)>;
 
 QString randomDesktopUserAgent();
+
+void applyAppProxy(QNetworkAccessManager &nam);
 
 bool shouldWrapInHtml();
 
@@ -44,6 +49,7 @@ struct PassedData
 struct ParsedData
 {
 	std::vector<TextWithEntities> texts;
+	std::vector<QString> contextMessages;
 	QString fromLang;
 	QString toLang;
 };
@@ -62,6 +68,7 @@ struct StartTranslationArgs
 struct ParsedDataSingle
 {
 	TextWithEntities text;
+	std::vector<QString> contextMessages;
 	QString fromLang;
 	QString toLang;
 };

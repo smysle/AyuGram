@@ -12,18 +12,19 @@
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtCore/QString>
+#include <QtNetwork/QNetworkAccessManager>
 
 namespace Ayu::Translator {
 
-class GoogleTranslator final : public MultiThreadTranslator
-{
+class GoogleTranslator final : public MultiThreadTranslator {
 	Q_OBJECT
 
 public:
 	static GoogleTranslator &instance();
 
-	// all languages
-	[[nodiscard]] QSet<QString> supportedLanguages() const override { return {}; }
+	[[nodiscard]] QSet<QString> supportedLanguages() const override {
+		return {};
+	}
 
 	[[nodiscard]] QPointer<QNetworkReply> startSingleTranslation(
 		const MultiThreadArgs &args
@@ -33,6 +34,7 @@ private:
 	explicit GoogleTranslator(QObject *parent = nullptr);
 
 	QNetworkAccessManager _nam;
+
 };
 
-}
+} // namespace Ayu::Translator

@@ -50,6 +50,7 @@ enum class ActionType : uchar {
 	RemoveCover,
 	ChangePrice,
 	ReplyToForward,
+	TranslateDraft,
 };
 struct Action {
 	using Type = ActionType;

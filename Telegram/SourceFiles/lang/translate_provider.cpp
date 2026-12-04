@@ -56,6 +56,8 @@ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 	switch (provider) {
 	case TranslationProvider::Google:
 	case TranslationProvider::Yandex:
+	case TranslationProvider::DeepL:
+	case TranslationProvider::Llm:
 		return CreateAyuTranslateProvider(session, provider);
 	case TranslationProvider::Native:
 		if (auto native = Platform::CreateTranslateProvider()) {
@@ -84,8 +86,9 @@ TranslateProviderRequest PrepareTranslateProviderRequest(
 	if (result.msgId) {
 		if (const auto i = peer->owner().message(peer, MsgId(result.msgId))) {
 			result.text = i->originalText();
+		} else {
+			result.msgId = 0;
 		}
-		result.msgId = 0;
 	}
 	return result;
 }
