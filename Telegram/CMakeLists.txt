@@ -301,6 +301,10 @@ if (NOT DESKTOP_APP_DISABLE_SWIFT6)
 endif()
 
 target_precompile_headers(Telegram PRIVATE $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${src_loc}/stdafx.h>)
+# Bundled SQLite triggers a GCC -O3 -Werror=stringop-overread false positive.
+set_source_files_properties(${src_loc}/ayu/libs/sqlite/sqlite3.c PROPERTIES
+    COMPILE_OPTIONS "$<$<C_COMPILER_ID:GNU>:-Wno-stringop-overread>"
+)
 nice_target_sources(Telegram ${src_loc}
 PRIVATE
     ${style_files}
