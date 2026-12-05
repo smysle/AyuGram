@@ -61,6 +61,7 @@ usedPrefix = os.path.realpath(os.path.join(libsDir, 'local'))
 
 optionsList = [
     'skip-release',
+    'skip-debug',
     'build-stackwalk',
     'qt-asserts',
 ]
@@ -77,6 +78,9 @@ for arg in sys.argv[1:]:
     elif arg == 'shell':
         customRunCommand = True
         runCommand.append('shell')
+
+if 'skip-debug' in options and 'skip-release' in options:
+    error('Cannot combine skip-debug and skip-release.')
 
 pathPrefixes = [
     'ThirdParty\\msys64\\ucrt64\\bin',
@@ -315,6 +319,11 @@ def filterByPlatform(commands):
             #     inscope = True
             if 'release' in scopes:
                 if 'skip-release' in options:
+                    inscope = False
+                elif len(scopes) == 1:
+                    continue
+            if 'debug' in scopes:
+                if 'skip-debug' in options:
                     inscope = False
                 elif len(scopes) == 1:
                     continue
@@ -791,21 +800,22 @@ win:
     cmake --build . --config Debug
 release:
     cmake --build . --config Release
-!win:
+mac_debug:
     mkdir Debug
     cd Debug
     cmake ../.. \\
         -D CMAKE_BUILD_TYPE=Debug \\
         -D CMAKE_OSX_ARCHITECTURES="x86_64;arm64"
     cmake --build .
-release:
     cd ..
+mac_release:
     mkdir Release
     cd Release
     cmake ../.. \\
         -D CMAKE_BUILD_TYPE=Release \\
         -D CMAKE_OSX_ARCHITECTURES="x86_64;arm64"
     cmake --build .
+    cd ..
 """)
 
 stage('libiconv', """
@@ -1478,8 +1488,9 @@ depends:patches/breakpad.diff
 macBreakpadBuild = """
 mac:
     cd src/client/mac
+mac_debug:
     xcodebuild -project Breakpad.xcodeproj -target Breakpad -configuration Debug MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET build
-release:
+mac_release:
     xcodebuild -project Breakpad.xcodeproj -target Breakpad -configuration Release MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET build
     cd ../../tools/mac/dump_syms
     xcodebuild -project dump_syms.xcodeproj -target dump_syms -configuration Release MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET build
@@ -1492,9 +1503,10 @@ mac:
         -DBREAKPAD_SOURCE_DIR="$PWD" \\
         -DCMAKE_INSTALL_PREFIX="$PWD" \\
         -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"
+mac_debug:
     cmake --build out --config Debug --parallel
     cmake --install out --config Debug
-release:
+mac_release:
     cmake --build out --config Release --parallel
     cmake --install out --config Release
 """
@@ -1548,6 +1560,7 @@ mac:
     ZLIB_LIB=$USED_PREFIX/lib/libz.a
     mkdir out
     cd out
+mac_debug:
     mkdir Debug.x86_64
     cd Debug.x86_64
     cmake \
@@ -1571,7 +1584,7 @@ mac:
     mkdir Debug
     lipo -create Debug.arm64/crashpad_handler Debug.x86_64/crashpad_handler -output Debug/crashpad_handler
     lipo -create Debug.arm64/libcrashpad_client.a Debug.x86_64/libcrashpad_client.a -output Debug/libcrashpad_client.a
-release:
+mac_release:
     mkdir Release.x86_64
     cd Release.x86_64
     cmake \
@@ -1625,6 +1638,11 @@ qtAngleCmake = os.path.realpath(os.path.join(
 # checkouts share Libraries, so the cache key gets the content, not the path
 modifiedEnv['QT_ANGLE_CMAKE'] = qtAngleCmake
 branch = 'v$QT' + ('-lts-lgpl' if qt.startswith('6.2.') else '')
+qtMacConfig = (
+    '-release' if 'skip-debug' in options
+    else '-debug' if 'skip-release' in options
+    else '-debug-and-release'
+)
 stage('qt_' + qt, """
     git clone -b """ + branch + """ https://github.com/qt/qt5.git qt_$QT
     cd qt_$QT
@@ -1644,10 +1662,8 @@ mac:
     find $PWD/../patches/qtsvg_$QT -type f -print0 | sort -z | xargs -0 git -C qtsvg apply -v
     sed -i.bak 's/tqtc-//' {qtimageformats,qtsvg}/dependencies.yaml
 
-    CONFIGURATIONS=-debug
+    CONFIGURATIONS=""" + qtMacConfig + """
     ASSERTS=
-release:
-    CONFIGURATIONS=-debug-and-release
 mac_asserts:
     ASSERTS=-force-asserts
 mac:
@@ -1803,6 +1819,7 @@ mac:
     FFMPEG_PATH=$USED_PREFIX/include
     mkdir out
     cd out
+mac_debug:
     mkdir Debug.x86_64
     cd Debug.x86_64
     cmake \
@@ -1835,7 +1852,7 @@ mac:
     cd ..
     mkdir Debug
     lipo -create Debug.arm64/libtg_owt.a Debug.x86_64/libtg_owt.a -output Debug/libtg_owt.a
-release:
+mac_release:
     mkdir Release.x86_64
     cd Release.x86_64
     cmake \
@@ -1941,8 +1958,9 @@ mac:
         cd ../..
     }
 
+mac_debug:
     buildTd Debug
-release:
+mac_release:
     buildTd Release
 """)
 
